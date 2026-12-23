@@ -1,0 +1,28 @@
+# Architecture & Decision Records: SnapShelf
+
+Primary decision memory for humans and AI agents. Before editing a subsystem, check the **Scoped Index** below for ADRs matching that path. Follow `accepted` ADRs; do not re-propose rejected options without new evidence.
+
+## 1. Where Should This Rule or Rationale Live?
+
+| Situation | Put it here |
+|---|---|
+| Invalid state or bad boundary | Rust/TS types, `tauri.conf.json` CSP, or `capabilities/` |
+| Recurring review catch | `clippy` rule, static check, or automated test |
+| Durable or cross-cutting choice | **New ADR here** (`ADR-NNNN-short-title.md`) |
+| Small, reversible implementation choice | PR description |
+| Temporary workaround | `shortcut: <limit>, <upgrade trigger>` |
+| Explaining *what* a line does | Nowhere — delete the comment and name clearly |
+
+## 2. Rules
+
+1. One decision per file: `ADR-NNNN-short-title.md` copied from [`ADR-0000-template.md`](ADR-0000-template.md).
+2. Required YAML frontmatter: `id`, `status`, `date`, `scope`, `supersedes`.
+3. Never edit an `accepted` ADR body; write a new ADR with `supersedes: ADR-NNNN` and change only the old ADR's `status` to `superseded`.
+4. Add every new ADR to the Scoped Index below (`scripts/check-docs.mjs` enforces sync).
+
+## 3. Scoped Index
+
+| ID | Title | Status | Scope | Date | Supersedes |
+|---|---|---|---|---|---|
+| `ADR-0001` | [Use Tauri v2 (Rust + React/TS) for SnapShelf MVP](ADR-0001-tauri-v2-desktop-stack.md) | accepted | `src-tauri/`, `src/`, `package.json` | 2026-12-23 | — |
+| `ADR-0002` | [Enforce 100% On-Device Privacy and Non-Destructive File Sorting](ADR-0002-on-device-privacy-and-safe-sorting.md) | accepted | `src-tauri/`, `docs/security.md`, `docs/prd.md` | 2026-12-23 | — |

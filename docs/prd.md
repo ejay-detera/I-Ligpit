@@ -1,0 +1,81 @@
+# PRD & Verifiable Feature Map: SnapShelf
+
+**Updated:** 2026-12-23 · **Owner:** ejay-detera · **Source of truth:** [`foundation.md`](foundation.md)
+
+> **Two jobs, one lean file:** defines *what* SnapShelf does and maps each feature to its entry point and runtime verification check. Status marks: `verified`, `partial`, `planned`, `unassessed`, `cut`.
+
+## 1. Feature Map
+
+| ID | Feature | Priority | Status | Entry Point (IPC / module / screen) | Runtime Verification (test / check) |
+|---|---|---|---|---|---|
+| F-01 | Folder Watcher & Incomplete-Download Filter | Must | planned | `src-tauri/src/watcher.rs` (Downloads + Screenshots) | Unit + temp-dir test ignoring `.crdownload`/`.part`/`.tmp` and locked files |
+| F-02 | Tiered On-Device Classifier (filename → PDF text → Windows OCR) | Must | planned | `src-tauri/src/classifier.rs` | Unit tests for rule match, PDF text match, OCR in-memory drop, missing OCR pack fallback |
+| F-03 | Safe Mover, Collision Naming, `Not sure/` Folder & Dry-Run Mode | Must | planned | `src-tauri/src/mover.rs` | Unit tests for collision `(1)`, cross-volume fallback, path-escape rejection, dry-run no-op, low-confidence → `Not sure/` |
+| F-04 | SHA-256 Duplicate Detection (flag / `_Duplicates/`, never delete) | Must | planned | `src-tauri/src/duplicates.rs` | Unit tests verifying identical bytes flagged and original + copy both preserved |
+| F-05 | 1-Click Undo & Activity History (no OCR text persisted) | Must | planned | `src-tauri/src/history.rs` + Undo button in `src/App.tsx` | Unit + integration test: move → undo restores exact path; OCR text absent from persisted JSON |
+| F-06 | Subject Rules Manager & Tray-First UI (Pause/Resume, Dry-Run, Autostart) | Must | planned | `src/App.tsx` + Tauri tray menu | Manual Windows UI check + IPC error/loading state tests |
+| F-07 | Cloud AI / LLM Categorization | — | cut | — | Excluded for v1 privacy boundary (`ADR-0002`) |
+
+## 2. User Stories & Acceptance Criteria
+
+Every story requires at least one **happy-path** criterion and one **error/failure-path** criterion.
+
+### F-01 — Folder Watcher & Incomplete-Download Filter
+
+> As a **student**, I want SnapShelf to watch my Downloads and Screenshots folders automatically so that I never have to sort files manually mid-class.
+
+- **Happy path:** Given a finished file saved in a watched folder, when file size/lock stabilizes, then SnapShelf queues it for classification.
+- **Error / edge path:** Given an active browser download (`.crdownload`, `.part`, `.tmp`) or a Windows-locked file, when watch events fire, then SnapShelf skips or retries with backoff without crashing or corrupting the download.
+- **Error states required:** watched folder missing/deleted warning in UI; bounded retry error logged (path + error code only).
+- **Negative test:** `watcher_ignores_partial_and_locked_files` (planned, Phase 1).
+
+### F-02 — Tiered On-Device Classifier
+
+> As a **student**, I want unnamed PDFs (`document(3).pdf`) and screenshots sorted by what they contain without sending private images off my laptop.
+
+- **Happy path:** Given a file matching a filename rule, PDF text keyword, or Windows OCR keyword above confidence threshold, then SnapShelf assigns that subject folder and drops OCR text from memory immediately.
+- **Error / edge path:** Given a corrupt PDF, dark/unreadable screenshot, or missing Windows OCR language pack, then SnapShelf returns a safe low-confidence outcome and routes to `Not sure/` (never logs OCR text or panics).
+- **Negative test:** `classifier_routes_unreadable_and_low_confidence_to_not_sure` (planned, Phase 2).
+
+### F-03 — Safe Mover, `Not sure/` Folder & Dry-Run Mode
+
+> As a **student**, I want zero lost files and safe handling when SnapShelf isn't sure where something belongs.
+
+- **Happy path:** Given dry-run is off and confidence passes threshold, then the file moves atomically to the target subject folder, appending ` (1)` on name collisions. Given dry-run is on (first-run default), SnapShelf records the *proposed* move without touching disk.
+- **Error / edge path:** Given a destination outside configured roots, a read-only target, or disk-full error, then SnapShelf refuses the move and displays an actionable error banner while leaving the source file untouched.
+- **Negative test:** `mover_rejects_path_escape_and_preserves_collisions` (planned, Phase 1).
+
+### F-04 — SHA-256 Duplicate Detection
+
+> As a **student**, I want duplicate downloads caught without ever deleting a file automatically.
+
+- **Happy path:** Given a newly saved file whose SHA-256 matches an indexed file, then SnapShelf flags it and moves the copy to `_Duplicates/` (or keeps it flagged for review) referencing the original path.
+- **Error / edge path:** Given the previously indexed original was moved/deleted externally, then SnapShelf detects the stale index entry and classifies the new file normally instead of falsely calling it a duplicate.
+- **Negative test:** `duplicates_never_deletes_and_handles_stale_index` (planned, Phase 1).
+
+### F-05 — 1-Click Undo & Activity History
+
+> As a **student**, I want to undo any misplaced file with one click so that I trust the app running in the background.
+
+- **Happy path:** Given a recorded move in Activity History, when the user clicks **Undo**, then SnapShelf moves the file back to its original path and marks the entry reverted.
+- **Error / edge path:** Given the original filename is now occupied or the moved file was manually renamed/deleted, then Undo reports an explicit conflict error (or restores with collision suffix on confirmation) without overwriting either file.
+- **Negative test:** `undo_refuses_silent_overwrite_and_persists_no_ocr_text` (planned, Phase 1).
+
+### F-06 — Subject Rules Manager & Tray-First UI
+
+> As a **student**, I want to add/edit subject folders (like `IT-301`, `Math`, `Receipts`), pause sorting during exams, and see every move at a glance.
+
+- **Happy path:** User adds/edits/deletes rules, toggles Pause/Resume or Dry-Run from the tray or window, and sees live Activity updates + Undo button.
+- **Error / edge path:** Given an invalid/non-existent folder path or duplicate rule name, the UI shows inline validation error and preserves input.
+- **Negative test:** Rule-validation unit test + IPC error-state test (planned, Phase 3).
+
+## 3. Personas & Roles
+
+| Role | Job to be done | Access summary (canonical: [`security.md`](security.md)) |
+|---|---|---|
+| Local Windows User | Configure watched folders, rules, review `Not sure/` and `_Duplicates/`, Undo moves | Full local app control; zero remote accounts |
+
+## 4. Creative Scope & Non-Goals
+
+- **Explore freely:** smart onboarding, crisp live Activity feed, batch "Preview existing Downloads" cleanup, subject-rule keyword suggestions (on-device only), instant keyboard Undo, and refined Operate-mode UI inside [`dsd.md`](dsd.md).
+- **Explicit v1 non-goals:** [`foundation.md`](foundation.md) §2.
