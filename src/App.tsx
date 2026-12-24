@@ -99,7 +99,9 @@ function parseCsv(raw: string): string[] {
     .filter(Boolean);
 }
 
-const PAGE_SIZE = 10;
+const ACTIVITY_PAGE_SIZE = 6;
+const REVIEW_PAGE_SIZE = 4;
+const DUP_PAGE_SIZE = 4;
 
 interface PageSlice<T> {
   items: T[];
@@ -259,6 +261,7 @@ export default function App() {
   const [destError, setDestError] = useState<string | null>(null);
 
   const mainRef = useRef<HTMLElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const snapshotRef = useRef<AppSnapshot | null>(null);
   useEffect(() => {
     snapshotRef.current = snapshot;
@@ -267,6 +270,9 @@ export default function App() {
   useEffect(() => {
     if (mainRef.current) {
       mainRef.current.scrollTop = 0;
+    }
+    if (listRef.current) {
+      listRef.current.scrollTop = 0;
     }
   }, [view]);
 
@@ -375,7 +381,7 @@ export default function App() {
   useEffect(() => {
     if (!snapshot || view !== "review") return;
     const allPending = snapshot.history.filter((e) => e.status === "needs_review" && !e.undone);
-    const pending = paginate(allPending, reviewPage, PAGE_SIZE).items;
+    const pending = paginate(allPending, reviewPage, REVIEW_PAGE_SIZE).items;
     for (const entry of pending) {
       if (assignLearnKeyword[entry.id] !== undefined) continue;
       void invoke<string | null>("suggest_keyword", { fileName: entry.file_name })
@@ -660,15 +666,19 @@ export default function App() {
   const history = snapshot?.history ?? [];
   const reviewEntries = history.filter((e) => e.status === "needs_review" && !e.undone);
   const duplicateEntries = history.filter((e) => e.status === "duplicate" && !e.undone);
-  const activitySlice = paginate(history, activityPage, PAGE_SIZE);
-  const reviewSlice = paginate(reviewEntries, reviewPage, PAGE_SIZE);
-  const dupSlice = paginate(duplicateEntries, dupPage, PAGE_SIZE);
+  const activitySlice = paginate(history, activityPage, ACTIVITY_PAGE_SIZE);
+  const reviewSlice = paginate(reviewEntries, reviewPage, REVIEW_PAGE_SIZE);
+  const dupSlice = paginate(duplicateEntries, dupPage, DUP_PAGE_SIZE);
   const isReviewRescan = view === "review" && reviewEntries.length > 0;
+  const isPagedView = view === "activity" || view === "review" || view === "duplicates";
 
   function goToPage(setter: (p: number) => void, next: number) {
     setter(next);
     if (mainRef.current) {
       mainRef.current.scrollTop = 0;
+    }
+    if (listRef.current) {
+      listRef.current.scrollTop = 0;
     }
   }
 
@@ -833,7 +843,7 @@ export default function App() {
         </div>
       </aside>
 
-      <main ref={mainRef} className="main">
+      <main ref={mainRef} className={`main ${isPagedView ? "main-paged" : ""}`}>
         <header className="header">
           <div>
             <h1>{headings[view].title}</h1>
@@ -1076,7 +1086,7 @@ export default function App() {
         )}
 
         {!loading && !loadError && snapshot && view === "activity" && (
-          <section className="panel" aria-label="Activity history">
+          <section className="panel panel-paged" aria-label="Activity history">
             {history.length === 0 ? (
               <div className="empty-state">
                 <IconFolder />
@@ -1087,8 +1097,9 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <div className="row-list">
-                {activitySlice.items.map((entry) => {
+              <>
+                <div ref={listRef} className="row-list">
+                  {activitySlice.items.map((entry) => {
                   const canUndo = !entry.undone && !entry.from_disk && entry.status !== "dry_run";
                   return (
                     <div key={entry.id} className="row">
@@ -1143,6 +1154,7 @@ export default function App() {
                     </div>
                   );
                 })}
+                </div>
                 <PaginationBar
                   page={activitySlice.page}
                   totalPages={activitySlice.totalPages}
@@ -1151,13 +1163,13 @@ export default function App() {
                   total={activitySlice.total}
                   onPageChange={(next) => goToPage(setActivityPage, next)}
                 />
-              </div>
+              </>
             )}
           </section>
         )}
 
         {!loading && !loadError && snapshot && view === "review" && (
-          <section className="panel" aria-label="Items needing review">
+          <section className="panel panel-paged" aria-label="Items needing review">
             {reviewEntries.length === 0 ? (
               <div className="empty-state">
                 <IconCheck />
@@ -1169,8 +1181,9 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <div className="row-list">
-                {reviewSlice.items.map((entry) => (
+              <>
+                <div ref={listRef} className="row-list">
+                  {reviewSlice.items.map((entry) => (
                   <div key={entry.id} className="row">
                     <div className="row-main">
                       <div className="row-title-line">
@@ -1287,6 +1300,7 @@ export default function App() {
                     </div>
                   </div>
                 ))}
+                </div>
                 <PaginationBar
                   page={reviewSlice.page}
                   totalPages={reviewSlice.totalPages}
@@ -1295,13 +1309,13 @@ export default function App() {
                   total={reviewSlice.total}
                   onPageChange={(next) => goToPage(setReviewPage, next)}
                 />
-              </div>
+              </>
             )}
           </section>
         )}
 
         {!loading && !loadError && snapshot && view === "duplicates" && (
-          <section className="panel" aria-label="Flagged duplicates">
+          <section className="panel panel-paged" aria-label="Flagged duplicates">
             {duplicateEntries.length === 0 ? (
               <div className="empty-state">
                 <IconCopy />
@@ -1312,8 +1326,9 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <div className="row-list">
-                {dupSlice.items.map((entry) => (
+              <>
+                <div ref={listRef} className="row-list">
+                  {dupSlice.items.map((entry) => (
                   <div key={entry.id} className="row">
                     <div className="row-main">
                       <div className="row-title-line">
@@ -1442,6 +1457,7 @@ export default function App() {
                     </div>
                   </div>
                 ))}
+                </div>
                 <PaginationBar
                   page={dupSlice.page}
                   totalPages={dupSlice.totalPages}
@@ -1450,7 +1466,7 @@ export default function App() {
                   total={dupSlice.total}
                   onPageChange={(next) => goToPage(setDupPage, next)}
                 />
-              </div>
+              </>
             )}
           </section>
         )}
