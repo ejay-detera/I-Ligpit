@@ -12,8 +12,8 @@ export function SnappySvgFallback({ pose }: SnappySvgFallbackProps) {
     <svg
       className={`snappy-svg pose-${pose}`}
       viewBox="0 0 128 148"
-      width="112"
-      height="130"
+      width="88"
+      height="102"
       aria-hidden="true"
     >
       <rect

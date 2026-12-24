@@ -27,61 +27,64 @@ const DEFAULT_MASCOT_STATE: MascotUiState = {
   pet_state: "idle",
 };
 
-function CroppedFaceTabSvg() {
+function CroppedFaceTabSvg({ side }: { side: "left" | "right" }) {
+  const rotation = side === "right" ? -90 : 90;
   return (
     <svg
       className="face-tab-svg"
-      viewBox="0 0 116 120"
-      width="58"
-      height="60"
+      viewBox="0 0 128 172"
+      width="64"
+      height="86"
       aria-hidden="true"
     >
-      <rect
-        x="26"
-        y="12"
-        width="22"
-        height="24"
-        rx="6"
-        fill="#F08B33"
-        stroke="#233046"
-        strokeWidth="6.5"
-        strokeLinejoin="round"
-      />
-      <rect
-        x="45"
-        y="5"
-        width="22"
-        height="31"
-        rx="6"
-        fill="#5DC28B"
-        stroke="#233046"
-        strokeWidth="6.5"
-        strokeLinejoin="round"
-      />
-      <rect
-        x="8"
-        y="28"
-        width="100"
-        height="112"
-        rx="26"
-        fill="#6BA5F7"
-        stroke="#233046"
-        strokeWidth="7"
-        strokeLinejoin="round"
-      />
-      <circle cx="40" cy="68" r="10.5" fill="#233046" />
-      <circle cx="44" cy="64" r="3.6" fill="#FFFFFF" />
-      <circle cx="76" cy="68" r="10.5" fill="#233046" />
-      <circle cx="80" cy="64" r="3.6" fill="#FFFFFF" />
-      <ellipse cx="24" cy="84" rx="9" ry="5.5" fill="#FF9EAB" />
-      <ellipse cx="92" cy="84" rx="9" ry="5.5" fill="#FF9EAB" />
-      <path
-        d="M45 84 Q58 97 71 84"
-        fill="none"
-        stroke="#233046"
-        strokeWidth="6.5"
-        strokeLinecap="round"
-      />
+      <g transform={`translate(64 86) rotate(${rotation}) translate(-64 -64)`}>
+        <rect
+          x="32"
+          y="14"
+          width="22"
+          height="24"
+          rx="6"
+          fill="#F08B33"
+          stroke="#233046"
+          strokeWidth="6.5"
+          strokeLinejoin="round"
+        />
+        <rect
+          x="52"
+          y="6"
+          width="22"
+          height="32"
+          rx="6"
+          fill="#5DC28B"
+          stroke="#233046"
+          strokeWidth="6.5"
+          strokeLinejoin="round"
+        />
+        <rect
+          x="10"
+          y="29"
+          width="108"
+          height="130"
+          rx="26"
+          fill="#6BA5F7"
+          stroke="#233046"
+          strokeWidth="7"
+          strokeLinejoin="round"
+        />
+        <circle cx="44" cy="69" r="10.5" fill="#233046" />
+        <circle cx="48" cy="65" r="3.6" fill="#FFFFFF" />
+        <circle cx="84" cy="69" r="10.5" fill="#233046" />
+        <circle cx="88" cy="65" r="3.6" fill="#FFFFFF" />
+        <ellipse cx="28" cy="85" rx="9" ry="5.5" fill="#FF9EAB" />
+        <ellipse cx="100" cy="85" rx="9" ry="5.5" fill="#FF9EAB" />
+        <path
+          d="M50 85 Q64 98 78 85"
+          fill="none"
+          stroke="#233046"
+          strokeWidth="6.5"
+          strokeLinecap="round"
+        />
+      </g>
     </svg>
   );
 }
@@ -253,9 +256,10 @@ export default function MascotApp() {
   const isHidden = !uiState.enabled || uiState.hidden_for_fullscreen;
 
   if (isSideTab) {
+    const side = uiState.peek_edge === "left" ? "left" : "right";
     return (
       <div
-        className={`face-tab face-tab-${uiState.peek_edge} ${dropHover ? "is-drop-ready" : ""}`}
+        className={`face-tab face-tab-${side} ${dropHover ? "is-drop-ready" : ""}`}
         role="button"
         tabIndex={0}
         aria-label="Snappy peeking from side edge. Click to open helper, double-click or drag inward to bring him out."
@@ -269,7 +273,7 @@ export default function MascotApp() {
         onContextMenu={handleContextMenu}
         onKeyDown={handleKeyDown}
       >
-        <CroppedFaceTabSvg />
+        <CroppedFaceTabSvg side={side} />
         {uiState.pending_review_count > 0 && (
           <span
             className="face-tab-dot"

@@ -1,10 +1,10 @@
 use crate::config::PeekEdge;
 use serde::Serialize;
 
-pub const MASCOT_WIDTH: i32 = 144;
-pub const MASCOT_HEIGHT: i32 = 152;
-pub const TAB_WIDTH: i32 = 58;
-pub const TAB_HEIGHT: i32 = 64;
+pub const MASCOT_WIDTH: i32 = 104;
+pub const MASCOT_HEIGHT: i32 = 110;
+pub const TAB_WIDTH: i32 = 64;
+pub const TAB_HEIGHT: i32 = 86;
 pub const POPOVER_WIDTH: i32 = 360;
 pub const POPOVER_HEIGHT: i32 = 448;
 pub const EDGE_SNAP_PX: i32 = 10;

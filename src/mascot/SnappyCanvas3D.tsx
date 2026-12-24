@@ -71,7 +71,7 @@ export function SnappyCanvas3D({
     canvas.setAttribute("aria-hidden", "true");
     renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(host.clientWidth || 144, host.clientHeight || 152, false);
+    renderer.setSize(host.clientWidth || 104, host.clientHeight || 110, false);
     host.appendChild(canvas);
 
     const handleContextLost = (e: Event) => {
@@ -83,11 +83,11 @@ export function SnappyCanvas3D({
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(
       34,
-      (host.clientWidth || 144) / (host.clientHeight || 152),
+      (host.clientWidth || 104) / (host.clientHeight || 110),
       0.1,
       20,
     );
-    // Align feet soles flush with the bottom edge of the 152px transparent window
+    // Align feet soles flush with the bottom edge of the 110px transparent window
     camera.position.set(0, 0.14, 4.46);
 
     const ambient = new THREE.AmbientLight(0xffffff, 1.28);
