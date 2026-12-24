@@ -163,6 +163,14 @@ export function IconPlus({ className }: IconProps) {
   );
 }
 
+export function IconMinus({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M5 12h14" />
+    </svg>
+  );
+}
+
 export function IconTrash({ className }: IconProps) {
   return (
     <svg {...baseProps} className={className}>

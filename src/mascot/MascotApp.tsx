@@ -211,24 +211,50 @@ export default function MascotApp() {
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      void 0;
+    }
     dragStartRef.current = { x: e.clientX, y: e.clientY, startedDrag: false };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const start = dragStartRef.current;
     if (!start || start.startedDrag) return;
+    if ((e.buttons & 1) === 0) {
+      dragStartRef.current = null;
+      return;
+    }
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
     if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
       start.startedDrag = true;
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        void 0;
+      }
+      void invoke("begin_mascot_drag").catch(() => {});
       void getCurrentWindow()
         .startDragging()
-        .catch(() => {});
+        .catch(() => {
+          dragStartRef.current = null;
+        });
     }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      void 0;
+    }
     const start = dragStartRef.current;
     dragStartRef.current = null;
     if (start && !start.startedDrag) {

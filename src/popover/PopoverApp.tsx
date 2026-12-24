@@ -4,18 +4,12 @@ import { listen } from "@tauri-apps/api/event";
 import {
   BrandMark,
   IconAlert,
-  IconCheck,
-  IconCopy,
-  IconEye,
-  IconFolder,
   IconPause,
   IconPlay,
   IconRefresh,
-  IconUndo,
 } from "../components/Icons";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import {
-  ActionStatus,
   AppSnapshot,
   DropBatchSummary,
   formatIpcError,
@@ -23,36 +17,6 @@ import {
 } from "../types";
 import "../App.css";
 import "./popover.css";
-
-function statusLabel(status: ActionStatus): string {
-  switch (status) {
-    case "moved":
-      return "Sorted";
-    case "needs_review":
-      return "Not sure";
-    case "duplicate":
-      return "Duplicate";
-    case "dry_run":
-      return "Dry-run";
-    case "undone":
-      return "Undone";
-  }
-}
-
-function StatusIcon({ status }: { status: ActionStatus }) {
-  switch (status) {
-    case "moved":
-      return <IconCheck />;
-    case "needs_review":
-      return <IconAlert />;
-    case "duplicate":
-      return <IconCopy />;
-    case "dry_run":
-      return <IconEye />;
-    case "undone":
-      return <IconUndo />;
-  }
-}
 
 function formatBatchSummary(s: DropBatchSummary): string {
   const parts: string[] = [];
@@ -165,7 +129,6 @@ export default function PopoverApp() {
     });
   };
 
-  const recent = snapshot?.history.slice(0, 3) ?? [];
   const isSideDocked =
     snapshot?.config.mascot.peek_edge === "left" ||
     snapshot?.config.mascot.peek_edge === "right";
@@ -341,49 +304,6 @@ export default function PopoverApp() {
             </button>
           )}
         </div>
-
-        <section className="popover-recent" aria-label="Recent activity">
-          {recent.length === 0 ? (
-            <div className="popover-drop-hint">
-              <IconFolder />
-              <span>Drop up to 10 files onto Iggy, or tap Scan</span>
-            </div>
-          ) : (
-            <div className="popover-list">
-              {recent.map((entry) => {
-                const canUndo = !entry.undone && !entry.from_disk && entry.status !== "dry_run";
-                return (
-                  <div key={entry.id} className="popover-row">
-                    <div className="popover-row-main">
-                      <span className="popover-filename" title={entry.file_name}>
-                        {entry.file_name}
-                      </span>
-                      <span className={`status-label status-${entry.status}`}>
-                        <StatusIcon status={entry.status} />
-                        <span>{statusLabel(entry.status)}</span>
-                      </span>
-                    </div>
-                    {canUndo && (
-                      <button
-                        type="button"
-                        className="popover-undo-chip"
-                        disabled={busy === entry.id}
-                        onClick={() =>
-                          void runAction(entry.id, () =>
-                            invoke<AppSnapshot>("undo_move", { entryId: entry.id }),
-                          )
-                        }
-                      >
-                        <IconUndo />
-                        <span>Undo</span>
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
 
         <footer className="popover-cta-stack">
           <button

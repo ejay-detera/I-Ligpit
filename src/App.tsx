@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -7,28 +7,21 @@ import {
   BrandMark,
   IconAlert,
   IconCheck,
-  IconClock,
   IconClose,
   IconCopy,
-  IconEdit,
-  IconEye,
   IconFolder,
-  IconLock,
+  IconMinus,
   IconPause,
   IconPlay,
   IconPlus,
   IconRefresh,
   IconSearch,
-  IconSettings,
-  IconSliders,
-  IconTrash,
   IconUndo,
 } from "./components/Icons";
-import { ToggleSwitch } from "./components/ToggleSwitch";
 import {
-  ActionStatus,
   AppErrorPayload,
   AppSnapshot,
+  BatchAssignResult,
   formatIpcError,
   HistoryEntry,
   RulePreviewResult,
@@ -38,6 +31,7 @@ import {
 import "./App.css";
 
 type View = "activity" | "review" | "duplicates" | "rules" | "settings";
+type ActivityFilter = "all" | "needs_review" | "sorted";
 
 interface RuleDraft {
   id: string | null;
@@ -57,39 +51,99 @@ const EMPTY_DRAFT: RuleDraft = {
   enabled: true,
 };
 
-function statusLabel(status: ActionStatus): string {
-  switch (status) {
-    case "moved":
-      return "Sorted";
-    case "needs_review":
-      return "Not sure";
-    case "duplicate":
-      return "Duplicate";
-    case "dry_run":
-      return "Dry-run";
-    case "undone":
-      return "Undone";
-  }
+const KEYWORD_STOPWORDS = new Set([
+  "screenshot",
+  "screen",
+  "shot",
+  "snip",
+  "capture",
+  "img",
+  "image",
+  "photo",
+  "picture",
+  "pic",
+  "document",
+  "doc",
+  "file",
+  "download",
+  "copy",
+  "final",
+  "new",
+  "draft",
+  "untitled",
+  "scan",
+  "page",
+  "part",
+  "version",
+  "ver",
+  "rev",
+  "the",
+  "and",
+  "for",
+  "with",
+]);
+
+function suggestKeywordClient(fileName: string): string | null {
+  const dot = fileName.lastIndexOf(".");
+  const stem = (dot > 0 ? fileName.slice(0, dot) : fileName).toLowerCase();
+  const tokens = stem
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3)
+    .filter((t) => !/^\d+$/.test(t))
+    .filter((t) => !KEYWORD_STOPWORDS.has(t));
+  const codeLike = tokens.find((t) => /[a-z]/.test(t) && /\d/.test(t));
+  return codeLike ?? tokens[0] ?? null;
 }
 
-function StatusIcon({ status }: { status: ActionStatus }) {
-  switch (status) {
-    case "moved":
-      return <IconCheck />;
-    case "needs_review":
-      return <IconAlert />;
-    case "duplicate":
-      return <IconCopy />;
-    case "dry_run":
-      return <IconEye />;
-    case "undone":
-      return <IconUndo />;
+function getFileBadge(fileName: string): { label: string; cls: string } {
+  const dot = fileName.lastIndexOf(".");
+  const ext = dot > 0 ? fileName.slice(dot + 1).toLowerCase() : "";
+  if (ext === "pdf") return { label: "PDF", cls: "badge-pdf" };
+  if (ext === "xls" || ext === "xlsx" || ext === "csv") return { label: "XLS", cls: "badge-xls" };
+  if (["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "heic"].includes(ext)) {
+    return { label: "IMG", cls: "badge-img" };
   }
+  if (["doc", "docx", "ppt", "pptx", "odt", "rtf", "txt", "md"].includes(ext)) {
+    return { label: ext.slice(0, 3).toUpperCase(), cls: "badge-doc" };
+  }
+  return { label: ext ? ext.slice(0, 3).toUpperCase() : "FILE", cls: "badge-misc" };
+}
+
+function extractFolderLabel(fullPath: string, root: string): string {
+  const normFull = fullPath.replace(/\//g, "\\");
+  const normRoot = root.replace(/\//g, "\\").replace(/\\+$/, "");
+  let rel = normFull;
+  if (normRoot && normFull.toLowerCase().startsWith(`${normRoot.toLowerCase()}\\`)) {
+    rel = normFull.slice(normRoot.length + 1);
+  }
+  const slash = rel.lastIndexOf("\\");
+  if (slash > 0) {
+    return rel.slice(0, slash);
+  }
+  return rel;
+}
+
+function baseName(fullPath: string): string {
+  const norm = fullPath.replace(/\//g, "\\");
+  const slash = norm.lastIndexOf("\\");
+  return slash >= 0 ? norm.slice(slash + 1) : norm;
+}
+
+function dayBucketLabel(tsMs: number): string {
+  if (!tsMs) return "Earlier";
+  const now = new Date();
+  const date = new Date(tsMs);
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startEntry = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((startToday - startEntry) / 86_400_000);
+  if (diffDays <= 0) return "Today";
+  if (diffDays === 1) return "Yesterday";
+  return date.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
 }
 
 function formatTime(tsMs: number): string {
   if (!tsMs) return "";
-  return new Date(tsMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return new Date(tsMs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
 function parseCsv(raw: string): string[] {
@@ -99,9 +153,11 @@ function parseCsv(raw: string): string[] {
     .filter(Boolean);
 }
 
-const ACTIVITY_PAGE_SIZE = 6;
-const REVIEW_PAGE_SIZE = 4;
+const ACTIVITY_PAGE_SIZE = 7;
+const REVIEW_GROUP_PAGE_SIZE = 4;
 const DUP_PAGE_SIZE = 4;
+const GROUP_COLLAPSE_LIMIT = 2;
+const NEW_FOLDER_SENTINEL = "__new_folder__";
 
 interface PageSlice<T> {
   items: T[];
@@ -147,6 +203,8 @@ function PaginationBar({
   start,
   end,
   total,
+  unit,
+  standalone = false,
   onPageChange,
 }: {
   page: number;
@@ -154,6 +212,8 @@ function PaginationBar({
   start: number;
   end: number;
   total: number;
+  unit?: string;
+  standalone?: boolean;
   onPageChange: (next: number) => void;
 }) {
   const [jumpInput, setJumpInput] = useState("");
@@ -170,9 +230,13 @@ function PaginationBar({
   }
 
   return (
-    <nav className="pagination-bar" aria-label="Pagination">
+    <nav
+      className={`pagination-bar ${standalone ? "pagination-standalone" : ""}`}
+      aria-label="Pagination"
+    >
       <span className="pagination-summary">
         Showing {start}–{end} of {total}
+        {unit ? ` ${unit}` : ""}
       </span>
       <div className="pagination-right">
         <div className="pagination-controls">
@@ -211,11 +275,11 @@ function PaginationBar({
           </button>
         </div>
         <form className="pagination-jump" noValidate onSubmit={handleJump}>
-          <label className="pagination-summary" htmlFor={`page-jump-${total}-${page}`}>
+          <label className="pagination-summary" htmlFor={`page-jump-${unit ?? "items"}-${total}-${page}`}>
             Go to
           </label>
           <input
-            id={`page-jump-${total}-${page}`}
+            id={`page-jump-${unit ?? "items"}-${total}-${page}`}
             type="number"
             min={1}
             max={totalPages}
@@ -254,6 +318,56 @@ function formatScanSummary(p: ScanProgress): string {
   return `${prefix}: ${parts.join(" · ")}`;
 }
 
+interface ReviewGroup {
+  key: string;
+  keyword: string | null;
+  label: string;
+  entries: HistoryEntry[];
+}
+
+function buildReviewGroups(entries: HistoryEntry[]): ReviewGroup[] {
+  const map = new Map<string, ReviewGroup>();
+  for (const entry of entries) {
+    const kw = suggestKeywordClient(entry.file_name);
+    const key = kw ?? "__other__";
+    const existing = map.get(key);
+    if (existing) {
+      existing.entries.push(entry);
+    } else {
+      map.set(key, {
+        key,
+        keyword: kw,
+        label: kw ? `"${kw}"` : "Other files",
+        entries: [entry],
+      });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.keyword && !b.keyword) return -1;
+    if (!a.keyword && b.keyword) return 1;
+    if (b.entries.length !== a.entries.length) return b.entries.length - a.entries.length;
+    return a.label.localeCompare(b.label);
+  });
+}
+
+function pickTopKeyword(entries: HistoryEntry[]): string {
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const kw = suggestKeywordClient(entry.file_name);
+    if (!kw) continue;
+    counts.set(kw, (counts.get(kw) ?? 0) + 1);
+  }
+  let best = "";
+  let bestCount = 0;
+  for (const [kw, count] of counts.entries()) {
+    if (count > bestCount) {
+      best = kw;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
 export default function App() {
   const [view, setView] = useState<View>("activity");
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
@@ -264,49 +378,59 @@ export default function App() {
   const [reviewNotice, setReviewNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [scanUntilDone, setScanUntilDone] = useState(false);
+  const [scanModalHidden, setScanModalHidden] = useState(false);
   const [postRuleRescanPrompt, setPostRuleRescanPrompt] = useState(false);
 
+  const [activitySearch, setActivitySearch] = useState("");
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>("all");
   const [activityPage, setActivityPage] = useState(1);
+  const [selectedActivityIds, setSelectedActivityIds] = useState<Record<string, boolean>>({});
+  const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
+  const [bulkTarget, setBulkTarget] = useState("");
+  const [bulkNewFolder, setBulkNewFolder] = useState("");
+  const [bulkError, setBulkError] = useState<string | null>(null);
+
   const [reviewPage, setReviewPage] = useState(1);
+  const [groupChoice, setGroupChoice] = useState<Record<string, string>>({});
+  const [groupNewFolder, setGroupNewFolder] = useState<Record<string, string>>({});
+  const [groupSelected, setGroupSelected] = useState<Record<string, boolean>>({});
+  const [groupExpanded, setGroupExpanded] = useState<Record<string, boolean>>({});
+  const [groupError, setGroupError] = useState<Record<string, string>>({});
+  const [rememberGroupKeyword, setRememberGroupKeyword] = useState(false);
+
   const [dupPage, setDupPage] = useState(1);
-
-  const [newFolderName, setNewFolderName] = useState("");
-  const [folderError, setFolderError] = useState<string | null>(null);
-
-  const [assignChoice, setAssignChoice] = useState<Record<string, string>>({});
-  const [assignNewFolder, setAssignNewFolder] = useState<Record<string, string>>({});
-  const [assignLearnChecked, setAssignLearnChecked] = useState<Record<string, boolean>>({});
-  const [assignLearnKeyword, setAssignLearnKeyword] = useState<Record<string, string>>({});
-  const [assignError, setAssignError] = useState<Record<string, string>>({});
-
+  const [dupMoveOpenId, setDupMoveOpenId] = useState<string | null>(null);
   const [dupChoice, setDupChoice] = useState<Record<string, string>>({});
   const [dupNewFolder, setDupNewFolder] = useState<Record<string, string>>({});
   const [dupError, setDupError] = useState<Record<string, string>>({});
   const [dupConfirmDeleteId, setDupConfirmDeleteId] = useState<string | null>(null);
 
+  const [newFolderName, setNewFolderName] = useState("");
+  const [folderError, setFolderError] = useState<string | null>(null);
   const [sandboxName, setSandboxName] = useState("");
   const [sandboxResult, setSandboxResult] = useState<RulePreviewResult | null>(null);
-
   const [draft, setDraft] = useState<RuleDraft>(EMPTY_DRAFT);
   const [ruleFormOpen, setRuleFormOpen] = useState(false);
   const [ruleError, setRuleError] = useState<string | null>(null);
+
   const [watchedError, setWatchedError] = useState<string | null>(null);
   const [destError, setDestError] = useState<string | null>(null);
 
   const mainRef = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const groupSelectRefs = useRef<Record<string, HTMLSelectElement | null>>({});
+  const groupInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const bulkSelectRef = useRef<HTMLSelectElement | null>(null);
+  const bulkInputRef = useRef<HTMLInputElement | null>(null);
   const snapshotRef = useRef<AppSnapshot | null>(null);
   useEffect(() => {
     snapshotRef.current = snapshot;
   }, [snapshot]);
 
   useEffect(() => {
-    if (mainRef.current) {
-      mainRef.current.scrollTop = 0;
-    }
-    if (listRef.current) {
-      listRef.current.scrollTop = 0;
-    }
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+    if (listRef.current) listRef.current.scrollTop = 0;
   }, [view]);
 
   const loadState = useCallback(async () => {
@@ -325,28 +449,19 @@ export default function App() {
   useEffect(() => {
     void loadState();
 
-    const unlisteners: Promise<() => void>[] = [];
-    unlisteners.push(
+    const unlisteners: Promise<() => void>[] = [
       listen<AppSnapshot>("iligpit://state-changed", (event) => {
         setSnapshot(event.payload);
       }),
-    );
-    unlisteners.push(
       listen<HistoryEntry>("iligpit://needs-review", (event) => {
         setReviewNotice(`Moved "${event.payload.file_name}" to Not sure.`);
       }),
-    );
-    unlisteners.push(
       listen<AppErrorPayload>("iligpit://error", (event) => {
         setBannerError(event.payload.message);
       }),
-    );
-    unlisteners.push(
       listen<ScanProgress>("iligpit://scan-progress", (event) => {
         setScanProgress(event.payload);
       }),
-    );
-    unlisteners.push(
       listen<string>("iligpit://navigate-view", (event) => {
         const target = event.payload;
         if (
@@ -360,7 +475,7 @@ export default function App() {
           if (target === "review") setReviewNotice(null);
         }
       }),
-    );
+    ];
 
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
@@ -411,22 +526,6 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [sandboxName, snapshot?.config.rules]);
 
-  useEffect(() => {
-    if (!snapshot || view !== "review") return;
-    const allPending = snapshot.history.filter((e) => e.status === "needs_review" && !e.undone);
-    const pending = paginate(allPending, reviewPage, REVIEW_PAGE_SIZE).items;
-    for (const entry of pending) {
-      if (assignLearnKeyword[entry.id] !== undefined) continue;
-      void invoke<string | null>("suggest_keyword", { fileName: entry.file_name })
-        .then((kw) => {
-          setAssignLearnKeyword((prev) =>
-            prev[entry.id] !== undefined ? prev : { ...prev, [entry.id]: kw ?? "" },
-          );
-        })
-        .catch(() => {});
-    }
-  }, [snapshot, view, reviewPage, assignLearnKeyword]);
-
   async function runCommand(id: string, fn: () => Promise<AppSnapshot>) {
     setBusyId(id);
     setBannerError(null);
@@ -441,25 +540,71 @@ export default function App() {
   }
 
   const isScanning = Boolean(scanProgress?.active);
+  const scanPaused = Boolean(scanProgress?.paused);
 
-  async function handleScanNow() {
+  useEffect(() => {
+    if (!scanProgress || scanModalHidden) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (scanProgress.active) {
+        setScanModalHidden(true);
+      } else {
+        setScanProgress(null);
+      }
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, [scanProgress, scanModalHidden]);
+
+  async function handleScanNow(continuePass = false) {
     setBannerError(null);
+    setScanModalHidden(false);
     try {
-      const progress = await invoke<ScanProgress>("scan_now");
+      const progress = await invoke<ScanProgress>("scan_now", {
+        autoContinue: scanUntilDone,
+        continuePass,
+      });
       setScanProgress(progress);
     } catch (err) {
       setBannerError(formatIpcError(err));
     }
   }
 
-  async function handleRescanNotSure() {
+  async function handleRescanNotSure(continuePass = false) {
     setBannerError(null);
     setPostRuleRescanPrompt(false);
+    setScanModalHidden(false);
     try {
-      const progress = await invoke<ScanProgress>("rescan_not_sure");
+      const progress = await invoke<ScanProgress>("rescan_not_sure", {
+        autoContinue: scanUntilDone,
+        continuePass,
+      });
       setScanProgress(progress);
     } catch (err) {
       setBannerError(formatIpcError(err));
+    }
+  }
+
+  async function handleToggleScanPause() {
+    if (!scanProgress?.active) return;
+    const nextPaused = !scanProgress.paused;
+    setScanProgress((prev) => (prev ? { ...prev, paused: nextPaused } : prev));
+    try {
+      await invoke("set_scan_paused", { paused: nextPaused });
+    } catch (err) {
+      setBannerError(formatIpcError(err));
+    }
+  }
+
+  async function handleToggleScanUntilDone(checked: boolean) {
+    setScanUntilDone(checked);
+    if (scanProgress?.active) {
+      try {
+        await invoke("set_scan_auto_continue", { enabled: checked });
+        setScanProgress((prev) => (prev ? { ...prev, auto_continue: checked } : prev));
+      } catch (err) {
+        setBannerError(formatIpcError(err));
+      }
     }
   }
 
@@ -500,54 +645,156 @@ export default function App() {
     }
   }
 
-  async function handleAssign(entry: HistoryEntry) {
-    const custom = (assignNewFolder[entry.id] ?? "").trim();
-    const selected = assignChoice[entry.id] ?? snapshot?.subject_folders[0] ?? "";
-    const target = custom || selected;
-    if (!target) {
-      setAssignError((prev) => ({
-        ...prev,
-        [entry.id]: "Pick an existing folder or type a new folder name.",
-      }));
+  async function handleBulkMove() {
+    const selected = reviewEntries.filter((e) => selectedActivityIds[e.id]);
+    if (selected.length === 0) {
+      setBulkError("Select at least one Not sure file first.");
       return;
     }
-    setAssignError((prev) => {
+    if (!bulkTarget) {
+      const msg =
+        subjectFolders.length === 0
+          ? "Pick 'New folder...' to create your first folder."
+          : "Choose a destination folder first.";
+      setBulkError(msg);
+      setBannerError(msg);
+      bulkSelectRef.current?.focus();
+      return;
+    }
+    const rawTarget = bulkTarget === NEW_FOLDER_SENTINEL ? bulkNewFolder.trim() : bulkTarget;
+    if (!rawTarget) {
+      const msg = "Type a new folder name first.";
+      setBulkError(msg);
+      setBannerError(msg);
+      bulkInputRef.current?.focus();
+      return;
+    }
+    setBulkError(null);
+    setBusyId("bulk-move");
+    setBannerError(null);
+    try {
+      const res = await invoke<BatchAssignResult>("assign_not_sure_batch", {
+        items: selected.map((e) => ({ entry_id: e.id, file_name: e.file_name })),
+        folderName: rawTarget,
+        learnKeyword: null,
+      });
+      setSnapshot(res.snapshot);
+      if (res.moved > 0) {
+        setInfoNotice(`Moved ${res.moved} file${res.moved === 1 ? "" : "s"} to ${rawTarget}/`);
+      }
+      if (res.errors.length > 0) {
+        const msg =
+          res.moved > 0
+            ? `Moved ${res.moved} file${res.moved === 1 ? "" : "s"}, but ${res.errors.length} failed: ${res.errors[0]}`
+            : res.errors[0];
+        setBulkError(msg);
+        setBannerError(msg);
+      } else {
+        setSelectedActivityIds({});
+        setBulkMoveOpen(false);
+        setBulkNewFolder("");
+      }
+    } catch (err) {
+      const msg = formatIpcError(err);
+      setBulkError(msg);
+      setBannerError(msg);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function handleSaveRuleFromSelection() {
+    const selected = reviewEntries.filter((e) => selectedActivityIds[e.id]);
+    const kw = pickTopKeyword(selected);
+    setRuleError(null);
+    setDraft({
+      id: null,
+      name: kw ? kw.toUpperCase() : "",
+      folder: kw ? kw.toUpperCase() : "",
+      keywords: kw,
+      extensions: "",
+      enabled: true,
+    });
+    setRuleFormOpen(true);
+    setSelectedActivityIds({});
+    setBulkMoveOpen(false);
+    setView("rules");
+  }
+
+  async function handleMoveGroup(group: ReviewGroup) {
+    const checkedInGroup = group.entries.filter((e) => groupSelected[e.id]);
+    const targets = checkedInGroup.length > 0 ? checkedInGroup : group.entries;
+    const rawChoice = groupChoice[group.key] ?? "";
+    if (!rawChoice) {
+      const msg =
+        subjectFolders.length === 0
+          ? "Pick 'New folder...' to create your first folder."
+          : "Choose a destination folder first.";
+      setGroupError((prev) => ({ ...prev, [group.key]: msg }));
+      setBannerError(msg);
+      groupSelectRefs.current[group.key]?.focus();
+      return;
+    }
+    const targetFolder =
+      rawChoice === NEW_FOLDER_SENTINEL ? (groupNewFolder[group.key] ?? "").trim() : rawChoice;
+    if (!targetFolder) {
+      const msg = "Type a new folder name first.";
+      setGroupError((prev) => ({ ...prev, [group.key]: msg }));
+      setBannerError(msg);
+      groupInputRefs.current[group.key]?.focus();
+      return;
+    }
+    setGroupError((prev) => {
       const next = { ...prev };
-      delete next[entry.id];
+      delete next[group.key];
       return next;
     });
-    setBusyId(entry.id);
+    setBannerError(null);
+    setBusyId(`group-${group.key}`);
     try {
-      const wantsLearn = Boolean(assignLearnChecked[entry.id]);
-      const rawKw = (assignLearnKeyword[entry.id] ?? "").trim();
-      const snap = await invoke<AppSnapshot>("assign_not_sure_file", {
-        entryId: entry.id,
-        folderName: target,
-        fileName: entry.file_name,
-        learnKeyword: wantsLearn && rawKw ? rawKw : null,
+      const learnKw = rememberGroupKeyword && group.keyword ? group.keyword : null;
+      const res = await invoke<BatchAssignResult>("assign_not_sure_batch", {
+        items: targets.map((e) => ({ entry_id: e.id, file_name: e.file_name })),
+        folderName: targetFolder,
+        learnKeyword: learnKw,
       });
-      setSnapshot(snap);
-      setAssignNewFolder((prev) => {
-        const next = { ...prev };
-        delete next[entry.id];
-        return next;
-      });
-      setAssignLearnChecked((prev) => {
-        const next = { ...prev };
-        delete next[entry.id];
-        return next;
-      });
+      setSnapshot(res.snapshot);
+      if (res.moved > 0) {
+        setGroupSelected((prev) => {
+          const next = { ...prev };
+          for (const item of targets) delete next[item.id];
+          return next;
+        });
+        setGroupNewFolder((prev) => {
+          const next = { ...prev };
+          delete next[group.key];
+          return next;
+        });
+        setInfoNotice(
+          `Moved ${res.moved} file${res.moved === 1 ? "" : "s"} to ${targetFolder}/${learnKw ? ` and learned "${learnKw}"` : ""}`,
+        );
+      }
+      if (res.errors.length > 0) {
+        const msg =
+          res.moved > 0
+            ? `Moved ${res.moved} file${res.moved === 1 ? "" : "s"}, but ${res.errors.length} failed: ${res.errors[0]}`
+            : res.errors[0];
+        setGroupError((prev) => ({ ...prev, [group.key]: msg }));
+        setBannerError(msg);
+      }
     } catch (err) {
-      setAssignError((prev) => ({ ...prev, [entry.id]: formatIpcError(err) }));
+      const msg = formatIpcError(err);
+      setGroupError((prev) => ({ ...prev, [group.key]: msg }));
+      setBannerError(msg);
     } finally {
       setBusyId(null);
     }
   }
 
   async function handleAssignDuplicate(entry: HistoryEntry) {
-    const custom = (dupNewFolder[entry.id] ?? "").trim();
-    const selected = dupChoice[entry.id] ?? snapshot?.subject_folders[0] ?? "";
-    const target = custom || selected;
+    const rawChoice = dupChoice[entry.id] ?? snapshot?.subject_folders[0] ?? "";
+    const target =
+      rawChoice === NEW_FOLDER_SENTINEL ? (dupNewFolder[entry.id] ?? "").trim() : rawChoice;
     if (!target) {
       setDupError((prev) => ({
         ...prev,
@@ -568,6 +815,7 @@ export default function App() {
         folderName: target,
       });
       setSnapshot(snap);
+      setDupMoveOpenId(null);
       setDupNewFolder((prev) => {
         const next = { ...prev };
         delete next[entry.id];
@@ -696,49 +944,92 @@ export default function App() {
     setRuleFormOpen(true);
   }
 
-  const history = snapshot?.history ?? [];
-  const reviewEntries = history.filter((e) => e.status === "needs_review" && !e.undone);
-  const duplicateEntries = history.filter((e) => e.status === "duplicate" && !e.undone);
-  const activitySlice = paginate(history, activityPage, ACTIVITY_PAGE_SIZE);
-  const reviewSlice = paginate(reviewEntries, reviewPage, REVIEW_PAGE_SIZE);
+  const history = useMemo(() => snapshot?.history ?? [], [snapshot?.history]);
+  const reviewEntries = useMemo(
+    () => history.filter((e) => e.status === "needs_review" && !e.undone),
+    [history],
+  );
+  const duplicateEntries = useMemo(
+    () => history.filter((e) => e.status === "duplicate" && !e.undone),
+    [history],
+  );
+  const reviewGroups = useMemo(() => buildReviewGroups(reviewEntries), [reviewEntries]);
+
+  const filteredActivity = useMemo(() => {
+    const q = activitySearch.trim().toLowerCase();
+    return history.filter((entry) => {
+      if (activityFilter === "needs_review" && !(entry.status === "needs_review" && !entry.undone)) {
+        return false;
+      }
+      if (activityFilter === "sorted" && entry.status !== "moved") {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        entry.file_name.toLowerCase().includes(q) ||
+        entry.destination_path.toLowerCase().includes(q) ||
+        entry.reason.toLowerCase().includes(q)
+      );
+    });
+  }, [history, activityFilter, activitySearch]);
+
+  const selectedReviewCount = useMemo(
+    () => reviewEntries.filter((e) => selectedActivityIds[e.id]).length,
+    [reviewEntries, selectedActivityIds],
+  );
+
+  const activitySlice = paginate(filteredActivity, activityPage, ACTIVITY_PAGE_SIZE);
+  const reviewGroupSlice = paginate(reviewGroups, reviewPage, REVIEW_GROUP_PAGE_SIZE);
   const dupSlice = paginate(duplicateEntries, dupPage, DUP_PAGE_SIZE);
+
   const isReviewRescan = view === "review" && reviewEntries.length > 0;
+  const isRulesView = view === "rules";
   const isPagedView = view === "activity" || view === "review" || view === "duplicates";
 
   function goToPage(setter: (p: number) => void, next: number) {
     setter(next);
-    if (mainRef.current) {
-      mainRef.current.scrollTop = 0;
-    }
-    if (listRef.current) {
-      listRef.current.scrollTop = 0;
-    }
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+    if (listRef.current) listRef.current.scrollTop = 0;
   }
 
-  const headings: Record<View, { title: string; sub: string }> = {
-    activity: {
-      title: "Activity",
-      sub: snapshot
-        ? `Watching ${snapshot.config.watched_dirs.length} folder${snapshot.config.watched_dirs.length === 1 ? "" : "s"} into ${snapshot.config.destination_root}`
-        : "Recent file moves and dry-run previews.",
-    },
+  const watchedCount = snapshot?.config.watched_dirs.length ?? 0;
+  const statusDotClass = !snapshot
+    ? "dot-idle"
+    : snapshot.config.paused
+      ? "dot-paused"
+      : snapshot.config.dry_run
+        ? "dot-dry"
+        : "dot-live";
+  const statusTitle = !snapshot
+    ? "Starting..."
+    : snapshot.config.paused
+      ? "Sorting paused"
+      : snapshot.config.dry_run
+        ? "Dry-run preview"
+        : "Iggy is watching";
+
+  const headings: Record<View, { title: string; sub: string | null }> = {
+    activity: { title: "Activity", sub: null },
     review: {
-      title: "Needs Review",
-      sub: "Files I-Ligpit wasn't sure about land in Not sure. Move them into an existing or new folder.",
+      title: "Needs review",
+      sub: `${reviewEntries.length} file${reviewEntries.length === 1 ? "" : "s"} waiting. Grouped by filename keyword.`,
     },
     duplicates: {
       title: "Duplicates",
-      sub: "Identical files are never deleted automatically. Both copies stay intact until you review them.",
+      sub: `${duplicateEntries.length} ${duplicateEntries.length === 1 ? "copy" : "copies"}. Nothing is deleted until you choose.`,
     },
     rules: {
-      title: "Subject Rules",
-      sub: "Starter presets (School and Screenshots) can be edited or deleted anytime.",
+      title: "Subject rules",
+      sub: "Teach I-Ligpit where your files go.",
     },
     settings: {
       title: "Settings",
-      sub: "Manage watched folders, Iggy companion preferences, shortcuts, and Windows startup.",
+      sub: "Folders and Iggy preferences.",
     },
   };
+
+  const destRoot = snapshot?.config.destination_root ?? "";
+  const subjectFolders = snapshot?.subject_folders ?? [];
 
   return (
     <div className="app-shell">
@@ -755,7 +1046,6 @@ export default function App() {
             onClick={() => setView("activity")}
           >
             <span className="nav-item-label">
-              <IconClock />
               <span>Activity</span>
             </span>
           </button>
@@ -769,10 +1059,11 @@ export default function App() {
             }}
           >
             <span className="nav-item-label">
-              <IconAlert />
-              <span>Needs Review</span>
+              <span>Needs review</span>
             </span>
-            {reviewEntries.length > 0 && <span className="nav-count">{reviewEntries.length}</span>}
+            {reviewEntries.length > 0 && (
+              <span className="nav-count nav-count-review">{reviewEntries.length}</span>
+            )}
           </button>
 
           <button
@@ -781,10 +1072,11 @@ export default function App() {
             onClick={() => setView("duplicates")}
           >
             <span className="nav-item-label">
-              <IconCopy />
               <span>Duplicates</span>
             </span>
-            {duplicateEntries.length > 0 && <span className="nav-count">{duplicateEntries.length}</span>}
+            {duplicateEntries.length > 0 && (
+              <span className="nav-count nav-count-dup">{duplicateEntries.length}</span>
+            )}
           </button>
 
           <button
@@ -793,8 +1085,7 @@ export default function App() {
             onClick={() => setView("rules")}
           >
             <span className="nav-item-label">
-              <IconSliders />
-              <span>Subject Rules</span>
+              <span>Subject rules</span>
             </span>
           </button>
 
@@ -804,16 +1095,24 @@ export default function App() {
             onClick={() => setView("settings")}
           >
             <span className="nav-item-label">
-              <IconSettings />
               <span>Settings</span>
             </span>
           </button>
         </nav>
 
-        <div className="sidebar-footer">
+        <div className="sidebar-status-card">
+          <div className="sidebar-status-copy">
+            <span className="sidebar-status-title">
+              <span className={`status-dot ${statusDotClass}`} aria-hidden="true" />
+              <span>{statusTitle}</span>
+            </span>
+            <span className="sidebar-status-sub">
+              {watchedCount} folder{watchedCount === 1 ? "" : "s"} · on-device only
+            </span>
+          </div>
           <button
             type="button"
-            className={`toggle-btn ${snapshot?.config.paused ? "is-active" : ""}`}
+            className={`sidebar-pause-btn ${snapshot?.config.paused ? "is-active" : ""}`}
             disabled={!snapshot || busyId === "pause"}
             onClick={() =>
               snapshot &&
@@ -825,54 +1124,6 @@ export default function App() {
             {snapshot?.config.paused ? <IconPlay /> : <IconPause />}
             <span>{snapshot?.config.paused ? "Resume sorting" : "Pause sorting"}</span>
           </button>
-
-          <div className="toggle-row">
-            <label htmlFor="sb-dry-run">Dry-run preview</label>
-            <ToggleSwitch
-              id="sb-dry-run"
-              checked={snapshot?.config.dry_run ?? true}
-              disabled={!snapshot || busyId === "dry-run"}
-              onChange={(checked) =>
-                void runCommand("dry-run", () =>
-                  invoke<AppSnapshot>("set_dry_run", { enabled: checked }),
-                )
-              }
-            />
-          </div>
-
-          <div className="toggle-row">
-            <label htmlFor="sb-show-iggy">Show Iggy</label>
-            <ToggleSwitch
-              id="sb-show-iggy"
-              checked={snapshot?.config.mascot?.enabled ?? true}
-              disabled={!snapshot || busyId === "mascot"}
-              onChange={(checked) =>
-                void runCommand("mascot", () =>
-                  invoke<AppSnapshot>("set_mascot_settings", { enabled: checked }),
-                )
-              }
-            />
-          </div>
-
-          <button
-            type="button"
-            className="btn btn-quiet"
-            style={{ justifyContent: "flex-start", padding: "4px 2px", fontSize: "0.8125rem" }}
-            disabled={!snapshot}
-            onClick={() =>
-              void invoke("open_destination_root").catch((err) =>
-                setBannerError(formatIpcError(err)),
-              )
-            }
-          >
-            <IconFolder />
-            <span>Open I-Ligpit folder</span>
-          </button>
-
-          <div className="privacy-line">
-            <IconLock />
-            <span>On-device only</span>
-          </div>
         </div>
       </aside>
 
@@ -880,100 +1131,58 @@ export default function App() {
         <header className="header">
           <div>
             <h1>{headings[view].title}</h1>
-            <p className="header-sub">{headings[view].sub}</p>
+            {headings[view].sub && <p className="header-sub">{headings[view].sub}</p>}
           </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!snapshot || snapshot.config.paused || isScanning}
-            onClick={() => void (isReviewRescan ? handleRescanNotSure() : handleScanNow())}
-          >
-            <IconRefresh />
-            <span>
-              {isScanning
-                ? isReviewRescan || scanProgress?.kind === "not_sure"
-                  ? "Re-scanning..."
-                  : "Scanning..."
-                : isReviewRescan
-                  ? "Re-scan"
-                  : "Scan now"}
-            </span>
-          </button>
-        </header>
-
-        {scanProgress?.active && (
-          <div className="banner banner-scan" role="status" aria-live="polite">
-            <div className="scan-progress-main">
-              <div className="scan-progress-top">
-                <span className="scan-progress-title">
-                  {scanProgress.kind === "not_sure"
-                    ? "Re-scanning Not sure..."
-                    : "Scanning watched folders..."}
-                </span>
-                <span className="scan-progress-count">
-                  {scanProgress.total > 0
-                    ? `${scanProgress.current} / ${scanProgress.total}`
-                    : "Listing files..."}
-                  {scanProgress.remaining > 0 ? ` (${scanProgress.remaining} queued after batch)` : ""}
-                </span>
-              </div>
-              <div className="progress-track" aria-hidden="true">
-                <div
-                  className="progress-fill"
-                  style={{
-                    width:
-                      scanProgress.total > 0
-                        ? `${Math.min(100, Math.round((scanProgress.current / scanProgress.total) * 100))}%`
-                        : "12%",
-                  }}
-                />
-              </div>
-              {scanProgress.current_file && (
-                <span className="mono-path scan-current-file">{scanProgress.current_file}</span>
-              )}
-            </div>
-            <button type="button" className="btn" onClick={() => void handleCancelScan()}>
-              Cancel
-            </button>
-          </div>
-        )}
-
-        {scanProgress && scanProgress.done && !scanProgress.active && (
-          <div className="banner banner-info" role="status">
-            <span className="banner-text">
-              <IconCheck />
-              <span>{formatScanSummary(scanProgress)}</span>
-            </span>
-            <div className="row-actions">
-              {scanProgress.remaining > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!snapshot || snapshot.config.paused || isScanning}
-                  onClick={() =>
-                    void (scanProgress.kind === "not_sure"
-                      ? handleRescanNotSure()
-                      : handleScanNow())
-                  }
-                >
-                  <IconRefresh />
-                  <span>
-                    {scanProgress.kind === "not_sure" ? "Re-scan next 50" : "Scan next 50"} (
-                    {scanProgress.remaining} left)
-                  </span>
-                </button>
-              )}
+          <div className="header-actions">
+            {scanProgress && scanModalHidden && (
               <button
                 type="button"
-                className="btn btn-quiet"
-                aria-label="Dismiss scan summary"
-                onClick={() => setScanProgress(null)}
+                className="btn btn-sm"
+                onClick={() => setScanModalHidden(false)}
               >
-                <IconClose />
+                {scanProgress.active
+                  ? scanProgress.paused
+                    ? "Paused — View"
+                    : "Scanning — View"
+                  : "Scan summary"}
               </button>
-            </div>
+            )}
+            {isRulesView ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setDraft(EMPTY_DRAFT);
+                  setRuleError(null);
+                  setRuleFormOpen((open) => !open);
+                }}
+              >
+                <IconPlus />
+                <span>{ruleFormOpen && !draft.id ? "Close form" : "Add rule"}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!snapshot || snapshot.config.paused || isScanning}
+                onClick={() => void (isReviewRescan ? handleRescanNotSure(false) : handleScanNow(false))}
+              >
+                <IconRefresh />
+                <span>
+                  {isScanning
+                    ? scanPaused
+                      ? "Paused"
+                      : isReviewRescan || scanProgress?.kind === "not_sure"
+                        ? "Re-scanning..."
+                        : "Scanning..."
+                    : isReviewRescan
+                      ? "Re-scan"
+                      : "Scan now"}
+                </span>
+              </button>
+            )}
           </div>
-        )}
+        </header>
 
         {postRuleRescanPrompt && reviewEntries.length > 0 && !isScanning && (
           <div className="banner banner-review" role="status">
@@ -987,7 +1196,7 @@ export default function App() {
             <div className="row-actions">
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-sm btn-primary"
                 disabled={!snapshot || snapshot.config.paused}
                 onClick={() => void handleRescanNotSure()}
               >
@@ -1009,12 +1218,12 @@ export default function App() {
         {snapshot?.config.dry_run && (
           <div className="banner banner-dry" role="status">
             <span className="banner-text">
-              <IconEye />
-              <span>Dry-run preview is on. I-Ligpit logs proposed moves without moving any files.</span>
+              <IconAlert />
+              <span>Dry-run preview is on. Proposed moves are logged without moving files.</span>
             </span>
             <button
               type="button"
-              className="btn"
+              className="btn btn-sm"
               disabled={busyId === "dry-run"}
               onClick={() =>
                 void runCommand("dry-run", () =>
@@ -1036,7 +1245,7 @@ export default function App() {
             <div className="row-actions">
               <button
                 type="button"
-                className="btn"
+                className="btn btn-sm"
                 onClick={() => {
                   setView("review");
                   setReviewNotice(null);
@@ -1119,227 +1328,554 @@ export default function App() {
         )}
 
         {!loading && !loadError && snapshot && view === "activity" && (
-          <section className="panel panel-paged" aria-label="Activity history">
-            {history.length === 0 ? (
-              <div className="empty-state">
-                <IconFolder />
-                <h2>No files processed yet</h2>
-                <p>
-                  Save a file to your watched Downloads or Screenshots folder, or press Scan now to
-                  preview where existing files would go.
-                </p>
-              </div>
-            ) : (
-              <>
-                <div ref={listRef} className="row-list">
-                  {activitySlice.items.map((entry) => {
-                  const canUndo = !entry.undone && !entry.from_disk && entry.status !== "dry_run";
-                  return (
-                    <div key={entry.id} className="row">
-                      <div className="row-main">
-                        <div className="row-title-line">
-                          <span className="row-filename">{entry.file_name}</span>
-                          <span className={`status-label status-${entry.status}`}>
-                            <StatusIcon status={entry.status} />
-                            <span>{statusLabel(entry.status)}</span>
-                          </span>
-                        </div>
-                        <span className="mono-path">
-                          {entry.status === "dry_run" ? "Would move to: " : ""}
-                          {entry.destination_path}
-                        </span>
-                        <div className="row-meta">
-                          <span>{entry.reason}</span>
-                          <span>{formatTime(entry.timestamp_ms)}</span>
-                        </div>
-                      </div>
-                      <div className="row-actions">
-                        {entry.status !== "dry_run" && (
-                          <button
-                            type="button"
-                            className="btn btn-quiet"
-                            onClick={() =>
-                              void handleReveal(
-                                entry.undone ? entry.source_path : entry.destination_path,
-                              )
-                            }
-                          >
-                            <IconFolder />
-                            <span>Show</span>
-                          </button>
-                        )}
-                        {canUndo && (
-                          <button
-                            type="button"
-                            className="btn"
-                            disabled={busyId === entry.id}
-                            onClick={() =>
-                              void runCommand(entry.id, () =>
-                                invoke<AppSnapshot>("undo_move", { entryId: entry.id }),
-                              )
-                            }
-                          >
-                            <IconUndo />
-                            <span>{busyId === entry.id ? "Undoing..." : "Undo"}</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-                </div>
-                <PaginationBar
-                  page={activitySlice.page}
-                  totalPages={activitySlice.totalPages}
-                  start={activitySlice.start}
-                  end={activitySlice.end}
-                  total={activitySlice.total}
-                  onPageChange={(next) => goToPage(setActivityPage, next)}
+          <>
+            <section className="stats-row" aria-label="Summary counts">
+              <button
+                type="button"
+                className="stat-card"
+                onClick={() => {
+                  setActivityFilter("all");
+                  setActivityPage(1);
+                }}
+              >
+                <span className="stat-value">{history.length}</span>
+                <span className="stat-label">Files tracked</span>
+              </button>
+              <button
+                type="button"
+                className="stat-card"
+                onClick={() => {
+                  setView("review");
+                  setReviewNotice(null);
+                }}
+              >
+                <span className="stat-value stat-review">{reviewEntries.length}</span>
+                <span className="stat-label">Waiting for review</span>
+              </button>
+              <button
+                type="button"
+                className="stat-card"
+                onClick={() => setView("duplicates")}
+              >
+                <span className="stat-value stat-dup">{duplicateEntries.length}</span>
+                <span className="stat-label">Duplicates</span>
+              </button>
+            </section>
+
+            <div className="toolbar-row">
+              <div className="search-wrap">
+                <span className="search-icon" aria-hidden="true">
+                  <IconSearch />
+                </span>
+                <label className="sr-only" htmlFor="activity-search">
+                  Search files or subjects
+                </label>
+                <input
+                  id="activity-search"
+                  type="search"
+                  className="search-input"
+                  placeholder="Search files or subjects"
+                  value={activitySearch}
+                  onChange={(e) => {
+                    setActivitySearch(e.target.value);
+                    setActivityPage(1);
+                  }}
                 />
-              </>
+              </div>
+              <div className="filter-group" role="group" aria-label="Filter activity">
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "needs_review", label: "Not sure" },
+                    { id: "sorted", label: "Sorted" },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`filter-btn ${activityFilter === item.id ? "is-active" : ""}`}
+                    aria-pressed={activityFilter === item.id}
+                    onClick={() => {
+                      setActivityFilter(item.id);
+                      setActivityPage(1);
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <section className="panel panel-paged" aria-label="Activity history">
+              {filteredActivity.length === 0 ? (
+                <div className="empty-state">
+                  <IconFolder />
+                  <h2>
+                    {history.length === 0
+                      ? "No files processed yet"
+                      : "No files match this filter"}
+                  </h2>
+                  <p>
+                    {history.length === 0
+                      ? "Save a file to your watched folders, or press Scan now to preview where existing files would go."
+                      : "Try clearing the search query or switching to All."}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div ref={listRef} className="row-list">
+                    {activitySlice.items.map((entry, idx) => {
+                      const bucket = dayBucketLabel(entry.timestamp_ms);
+                      const prevBucket =
+                        idx > 0 ? dayBucketLabel(activitySlice.items[idx - 1].timestamp_ms) : null;
+                      const badge = getFileBadge(entry.file_name);
+                      const isReview = entry.status === "needs_review" && !entry.undone;
+                      const isSelected = Boolean(selectedActivityIds[entry.id]);
+                      const suggested = isReview ? suggestKeywordClient(entry.file_name) : null;
+                      const folderLabel = extractFolderLabel(entry.destination_path, destRoot);
+                      const canUndo = !entry.undone && !entry.from_disk && entry.status !== "dry_run";
+                      return (
+                        <Fragment key={entry.id}>
+                          {bucket !== prevBucket && <div className="day-header">{bucket}</div>}
+                          <div className={`activity-row ${isSelected ? "is-selected" : ""}`}>
+                            <div className="activity-left">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                disabled={!isReview}
+                                aria-label={
+                                  isReview
+                                    ? `Select ${entry.file_name} for bulk action`
+                                    : `${entry.file_name} already processed`
+                                }
+                                onChange={(e) =>
+                                  setSelectedActivityIds((prev) => ({
+                                    ...prev,
+                                    [entry.id]: e.target.checked,
+                                  }))
+                                }
+                              />
+                              <span className={`file-badge ${badge.cls}`}>{badge.label}</span>
+                              <span className="activity-name" title={entry.file_name}>
+                                {entry.file_name}
+                              </span>
+                            </div>
+
+                            <div className="activity-right">
+                              {entry.status === "moved" && (
+                                <span className="activity-dest is-sorted">{folderLabel}</span>
+                              )}
+                              {entry.status === "needs_review" && !entry.undone && (
+                                <span className="activity-dest is-review">
+                                  ? {suggested ? `Suggest: ${suggested.toUpperCase()}` : "Not sure"}
+                                </span>
+                              )}
+                              {entry.status === "duplicate" && !entry.undone && (
+                                <span className="activity-dest is-duplicate">Duplicate</span>
+                              )}
+                              {entry.status === "dry_run" && (
+                                <span className="activity-dest is-dry">
+                                  Preview: {folderLabel}
+                                </span>
+                              )}
+                              {(entry.undone || entry.status === "undone") && (
+                                <span className="activity-dest is-undone">Undone</span>
+                              )}
+                              <span className="activity-time">{formatTime(entry.timestamp_ms)}</span>
+                              <div className="activity-actions">
+                                {entry.status !== "dry_run" && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-quiet btn-sm"
+                                    title="Show in Explorer"
+                                    aria-label={`Show ${entry.file_name} in Explorer`}
+                                    onClick={() =>
+                                      void handleReveal(
+                                        entry.undone ? entry.source_path : entry.destination_path,
+                                      )
+                                    }
+                                  >
+                                    <IconFolder />
+                                  </button>
+                                )}
+                                {canUndo && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    disabled={busyId === entry.id}
+                                    onClick={() =>
+                                      void runCommand(entry.id, () =>
+                                        invoke<AppSnapshot>("undo_move", { entryId: entry.id }),
+                                      )
+                                    }
+                                  >
+                                    <IconUndo />
+                                    <span>{busyId === entry.id ? "..." : "Undo"}</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </Fragment>
+                      );
+                    })}
+                  </div>
+                  <PaginationBar
+                    page={activitySlice.page}
+                    totalPages={activitySlice.totalPages}
+                    start={activitySlice.start}
+                    end={activitySlice.end}
+                    total={activitySlice.total}
+                    unit="files"
+                    onPageChange={(next) => goToPage(setActivityPage, next)}
+                  />
+                </>
+              )}
+            </section>
+
+            {selectedReviewCount > 0 && (
+              <div className="bulk-bar" role="region" aria-label="Bulk selection actions">
+                <div className="bulk-bar-left">
+                  <span>
+                    {selectedReviewCount} file{selectedReviewCount === 1 ? "" : "s"} selected
+                  </span>
+                  <button
+                    type="button"
+                    className="bulk-clear-btn"
+                    onClick={() => {
+                      setSelectedActivityIds({});
+                      setBulkMoveOpen(false);
+                      setBulkError(null);
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
+                <div className="bulk-bar-actions">
+                  {bulkMoveOpen && (
+                    <>
+                      <select
+                        ref={bulkSelectRef}
+                        className={`bulk-select ${bulkError && !bulkTarget ? "bulk-select-error" : ""}`}
+                        aria-label="Destination folder for selected files"
+                        aria-invalid={Boolean(bulkError && !bulkTarget)}
+                        value={bulkTarget}
+                        onChange={(e) => {
+                          setBulkTarget(e.target.value);
+                          setBulkError(null);
+                        }}
+                      >
+                        <option value="">Choose folder</option>
+                        {subjectFolders.map((folder) => (
+                          <option key={folder} value={folder}>
+                            {folder}
+                          </option>
+                        ))}
+                        <option value={NEW_FOLDER_SENTINEL}>New folder...</option>
+                      </select>
+                      {bulkTarget === NEW_FOLDER_SENTINEL && (
+                        <input
+                          ref={bulkInputRef}
+                          className={`bulk-input ${bulkError && !bulkNewFolder.trim() ? "bulk-select-error" : ""}`}
+                          placeholder="Folder name"
+                          aria-label="New folder name for selected files"
+                          aria-invalid={Boolean(bulkError && !bulkNewFolder.trim())}
+                          value={bulkNewFolder}
+                          onChange={(e) => {
+                            setBulkNewFolder(e.target.value);
+                            setBulkError(null);
+                          }}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="bulk-btn"
+                        disabled={busyId === "bulk-move"}
+                        onClick={() => void handleBulkMove()}
+                      >
+                        {busyId === "bulk-move" ? "Moving..." : "Confirm move"}
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="bulk-btn"
+                    onClick={() => {
+                      if (!bulkMoveOpen && !bulkTarget && subjectFolders[0]) {
+                        setBulkTarget(subjectFolders[0]);
+                      }
+                      setBulkError(null);
+                      setBulkMoveOpen((open) => !open);
+                    }}
+                  >
+                    {bulkMoveOpen ? "Cancel move" : "Move to..."}
+                  </button>
+                  <button
+                    type="button"
+                    className="bulk-btn"
+                    onClick={handleSaveRuleFromSelection}
+                  >
+                    Save as rule
+                  </button>
+                </div>
+                {bulkError && (
+                  <p className="bulk-error" role="alert">
+                    {bulkError}
+                  </p>
+                )}
+              </div>
             )}
-          </section>
+          </>
         )}
 
         {!loading && !loadError && snapshot && view === "review" && (
-          <section className="panel panel-paged" aria-label="Items needing review">
+          <section className="panel panel-paged panel-transparent" aria-label="Items needing review">
             {reviewEntries.length === 0 ? (
-              <div className="empty-state">
+              <div className="panel empty-state">
                 <IconCheck />
                 <h2>Nothing waiting in Not sure</h2>
                 <p>
-                  When I-Ligpit reads a filename or screenshot it cannot match confidently, it
-                  routes the file to {snapshot.config.destination_root}\Not sure and notifies you
-                  here.
+                  When I-Ligpit reads a file it cannot match confidently, it routes it to{" "}
+                  {destRoot}\Not sure and notifies you here.
                 </p>
               </div>
             ) : (
               <>
-                <div ref={listRef} className="row-list">
-                  {reviewSlice.items.map((entry) => (
-                  <div key={entry.id} className="row">
-                    <div className="row-main">
-                      <div className="row-title-line">
-                        <span className="row-filename">{entry.file_name}</span>
-                        <span className="status-label status-needs_review">
-                          <IconAlert />
-                          <span>Not sure</span>
-                        </span>
-                      </div>
-                      <span className="mono-path">{entry.destination_path}</span>
-                      <div className="assign-bar">
-                        <label className="sr-only" htmlFor={`select-${entry.id}`}>
-                          Choose folder for {entry.file_name}
-                        </label>
-                        <select
-                          id={`select-${entry.id}`}
-                          className="select"
-                          value={assignChoice[entry.id] ?? snapshot.subject_folders[0] ?? ""}
-                          onChange={(e) =>
-                            setAssignChoice((prev) => ({ ...prev, [entry.id]: e.target.value }))
+                <div ref={listRef} className="group-list">
+                  {reviewGroupSlice.items.map((group) => {
+                    const expanded = Boolean(groupExpanded[group.key]);
+                    const visibleEntries = expanded
+                      ? group.entries
+                      : group.entries.slice(0, GROUP_COLLAPSE_LIMIT);
+                    const hiddenCount = group.entries.length - visibleEntries.length;
+                    const chosenFolder = groupChoice[group.key] ?? "";
+                    const checkedCount = group.entries.filter((e) => groupSelected[e.id]).length;
+                    const allChecked =
+                      group.entries.length > 0 && checkedCount === group.entries.length;
+                    const partiallyChecked = checkedCount > 0 && !allChecked;
+                    const isMoving = busyId === `group-${group.key}`;
+                    const toggleSelectAllGroup = (checked: boolean) => {
+                      setGroupSelected((prev) => {
+                        const next = { ...prev };
+                        for (const entry of group.entries) {
+                          if (checked) {
+                            next[entry.id] = true;
+                          } else {
+                            delete next[entry.id];
                           }
-                        >
-                          {snapshot.subject_folders.length === 0 && (
-                            <option value="">No folders yet</option>
+                        }
+                        return next;
+                      });
+                    };
+                    return (
+                      <article key={group.key} className="review-group">
+                        <div className="review-group-head">
+                          <div className="review-group-head-left">
+                            <label
+                              className="review-group-select-all"
+                              title={`Select all ${group.entries.length} files in ${group.label}`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={allChecked}
+                                ref={(el) => {
+                                  if (el) el.indeterminate = partiallyChecked;
+                                }}
+                                aria-label={`Select all ${group.entries.length} files in ${group.label}`}
+                                onChange={(e) => toggleSelectAllGroup(e.target.checked)}
+                              />
+                              <span className="review-group-title">
+                                {group.label} · {group.entries.length} file
+                                {group.entries.length === 1 ? "" : "s"}
+                              </span>
+                            </label>
+                            {group.entries.length > GROUP_COLLAPSE_LIMIT && (
+                              <button
+                                type="button"
+                                className="review-expand-btn"
+                                aria-expanded={expanded}
+                                aria-label={
+                                  expanded
+                                    ? `Collapse ${group.label}`
+                                    : `Show all ${group.entries.length} files in ${group.label}`
+                                }
+                                onClick={() =>
+                                  setGroupExpanded((prev) => ({
+                                    ...prev,
+                                    [group.key]: !expanded,
+                                  }))
+                                }
+                              >
+                                {expanded ? <IconMinus /> : <IconPlus />}
+                                <span>
+                                  {expanded ? "Collapse" : `Show all ${group.entries.length}`}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                          <div className="review-group-actions">
+                            <label className="sr-only" htmlFor={`group-sel-${group.key}`}>
+                              Choose folder for {group.label}
+                            </label>
+                            <select
+                              ref={(el) => {
+                                groupSelectRefs.current[group.key] = el;
+                              }}
+                              id={`group-sel-${group.key}`}
+                              className={`select select-sm ${groupError[group.key] && !chosenFolder ? "input-error" : ""}`}
+                              aria-invalid={Boolean(groupError[group.key] && !chosenFolder)}
+                              value={chosenFolder}
+                              onChange={(e) => {
+                                setGroupChoice((prev) => ({
+                                  ...prev,
+                                  [group.key]: e.target.value,
+                                }));
+                                setGroupError((prev) => {
+                                  if (!prev[group.key]) return prev;
+                                  const next = { ...prev };
+                                  delete next[group.key];
+                                  return next;
+                                });
+                              }}
+                            >
+                              <option value="">Choose folder</option>
+                              {subjectFolders.map((folder) => (
+                                <option key={folder} value={folder}>
+                                  {folder}
+                                </option>
+                              ))}
+                              <option value={NEW_FOLDER_SENTINEL}>New folder...</option>
+                            </select>
+                            {chosenFolder === NEW_FOLDER_SENTINEL && (
+                              <input
+                                ref={(el) => {
+                                  groupInputRefs.current[group.key] = el;
+                                }}
+                                className={`input input-sm ${groupError[group.key] && !(groupNewFolder[group.key] ?? "").trim() ? "input-error" : ""}`}
+                                placeholder="New folder..."
+                                aria-label={`New folder name for ${group.label}`}
+                                aria-invalid={Boolean(
+                                  groupError[group.key] && !(groupNewFolder[group.key] ?? "").trim(),
+                                )}
+                                value={groupNewFolder[group.key] ?? ""}
+                                onChange={(e) => {
+                                  setGroupNewFolder((prev) => ({
+                                    ...prev,
+                                    [group.key]: e.target.value,
+                                  }));
+                                  setGroupError((prev) => {
+                                    if (!prev[group.key]) return prev;
+                                    const next = { ...prev };
+                                    delete next[group.key];
+                                    return next;
+                                  });
+                                }}
+                              />
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={isMoving}
+                              onClick={() => void handleMoveGroup(group)}
+                            >
+                              {isMoving
+                                ? "Moving..."
+                                : checkedCount > 0
+                                  ? `Move ${checkedCount}`
+                                  : "Move all"}
+                            </button>
+                          </div>
+                          {groupError[group.key] && (
+                            <p className="review-group-error" role="alert">
+                              {groupError[group.key]}
+                            </p>
                           )}
-                          {snapshot.subject_folders.map((folder) => (
-                            <option key={folder} value={folder}>
-                              {folder}
-                            </option>
+                        </div>
+
+                        <div className="review-group-files">
+                          {visibleEntries.map((entry) => (
+                            <div key={entry.id} className="review-file-row">
+                              <label className="review-file-left">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(groupSelected[entry.id])}
+                                  onChange={(e) =>
+                                    setGroupSelected((prev) => ({
+                                      ...prev,
+                                      [entry.id]: e.target.checked,
+                                    }))
+                                  }
+                                />
+                                <span className="review-file-name" title={entry.destination_path}>
+                                  {entry.file_name}
+                                </span>
+                              </label>
+                              <div className="row-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-quiet btn-sm"
+                                  title="Show in Explorer"
+                                  aria-label={`Show ${entry.file_name} in Explorer`}
+                                  onClick={() => void handleReveal(entry.destination_path)}
+                                >
+                                  <IconFolder />
+                                </button>
+                                {!entry.from_disk && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-quiet btn-sm"
+                                    disabled={busyId === entry.id}
+                                    onClick={() =>
+                                      void runCommand(entry.id, () =>
+                                        invoke<AppSnapshot>("undo_move", { entryId: entry.id }),
+                                      )
+                                    }
+                                  >
+                                    Undo
+                                  </button>
+                                )}
+                              </div>
+                            </div>
                           ))}
-                        </select>
-                        <label className="sr-only" htmlFor={`new-folder-${entry.id}`}>
-                          Or create new folder for {entry.file_name}
-                        </label>
-                        <input
-                          id={`new-folder-${entry.id}`}
-                          className="input input-sm"
-                          placeholder="Or new folder..."
-                          value={assignNewFolder[entry.id] ?? ""}
-                          onChange={(e) =>
-                            setAssignNewFolder((prev) => ({
-                              ...prev,
-                              [entry.id]: e.target.value,
-                            }))
-                          }
-                        />
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={busyId === entry.id}
-                          onClick={() => void handleAssign(entry)}
-                        >
-                          Move here
-                        </button>
-                      </div>
-                      <div className="learn-row">
-                        <label className="learn-check">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(assignLearnChecked[entry.id])}
-                            onChange={(e) =>
-                              setAssignLearnChecked((prev) => ({
-                                ...prev,
-                                [entry.id]: e.target.checked,
-                              }))
-                            }
-                          />
-                          <span>Also remember keyword</span>
-                        </label>
-                        <input
-                          className="input input-sm"
-                          aria-label={`Keyword to remember for ${entry.file_name}`}
-                          placeholder="e.g. cs204"
-                          value={assignLearnKeyword[entry.id] ?? ""}
-                          onChange={(e) =>
-                            setAssignLearnKeyword((prev) => ({
-                              ...prev,
-                              [entry.id]: e.target.value,
-                            }))
-                          }
-                        />
-                        <span className="field-hint">from filename only</span>
-                      </div>
-                      {assignError[entry.id] && (
-                        <p className="inline-error" role="alert">
-                          {assignError[entry.id]}
-                        </p>
-                      )}
-                    </div>
-                    <div className="row-actions">
-                      <button
-                        type="button"
-                        className="btn btn-quiet"
-                        onClick={() => void handleReveal(entry.destination_path)}
-                      >
-                        <IconFolder />
-                        <span>Show</span>
-                      </button>
-                      {!entry.from_disk && (
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={busyId === entry.id}
-                          onClick={() =>
-                            void runCommand(entry.id, () =>
-                              invoke<AppSnapshot>("undo_move", { entryId: entry.id }),
-                            )
-                          }
-                        >
-                          <IconUndo />
-                          <span>Undo</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                        </div>
+
+                        {hiddenCount > 0 && (
+                          <div className="review-group-footer">
+                            <button
+                              type="button"
+                              className="btn btn-quiet btn-sm"
+                              onClick={() =>
+                                setGroupExpanded((prev) => ({ ...prev, [group.key]: true }))
+                              }
+                            >
+                              <IconPlus />
+                              <span>Show {hiddenCount} more files</span>
+                            </button>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+
+                <div className="review-bottom-bar">
+                  <label className="learn-check">
+                    <input
+                      type="checkbox"
+                      checked={rememberGroupKeyword}
+                      onChange={(e) => setRememberGroupKeyword(e.target.checked)}
+                    />
+                    <span>Remember the keyword as a rule when I move a group</span>
+                  </label>
                 </div>
                 <PaginationBar
-                  page={reviewSlice.page}
-                  totalPages={reviewSlice.totalPages}
-                  start={reviewSlice.start}
-                  end={reviewSlice.end}
-                  total={reviewSlice.total}
+                  standalone
+                  page={reviewGroupSlice.page}
+                  totalPages={reviewGroupSlice.totalPages}
+                  start={reviewGroupSlice.start}
+                  end={reviewGroupSlice.end}
+                  total={reviewGroupSlice.total}
+                  unit="groups"
                   onPageChange={(next) => goToPage(setReviewPage, next)}
                 />
               </>
@@ -1348,155 +1884,198 @@ export default function App() {
         )}
 
         {!loading && !loadError && snapshot && view === "duplicates" && (
-          <section className="panel panel-paged" aria-label="Flagged duplicates">
+          <section className="panel panel-paged panel-transparent" aria-label="Flagged duplicates">
             {duplicateEntries.length === 0 ? (
-              <div className="empty-state">
+              <div className="panel empty-state">
                 <IconCopy />
                 <h2>No duplicates flagged</h2>
                 <p>
-                  Files with identical SHA-256 content are moved to{" "}
-                  {snapshot.config.destination_root}\_Duplicates and never deleted automatically.
+                  Files with identical SHA-256 content are moved to {destRoot}\_Duplicates and
+                  never deleted automatically.
                 </p>
               </div>
             ) : (
               <>
-                <div ref={listRef} className="row-list">
-                  {dupSlice.items.map((entry) => (
-                  <div key={entry.id} className="row">
-                    <div className="row-main">
-                      <div className="row-title-line">
-                        <span className="row-filename">{entry.file_name}</span>
-                        <span className="status-label status-duplicate">
-                          <IconCopy />
-                          <span>Duplicate</span>
-                        </span>
-                      </div>
-                      <span className="mono-path">Copy: {entry.destination_path}</span>
-                      {entry.duplicate_of && (
-                        <span className="mono-path">Original: {entry.duplicate_of}</span>
-                      )}
-                      <div className="row-meta">
-                        {entry.sha256 && (
-                          <span className="mono-path">sha256:{entry.sha256.slice(0, 12)}</span>
+                <div ref={listRef} className="dup-list">
+                  {dupSlice.items.map((entry) => {
+                    const keepName = entry.duplicate_of
+                      ? baseName(entry.duplicate_of)
+                      : entry.file_name;
+                    const keepPath = entry.duplicate_of
+                      ? extractFolderLabel(entry.duplicate_of, destRoot)
+                      : "Existing library file";
+                    const copyPath = extractFolderLabel(entry.destination_path, destRoot);
+                    const moveOpen = dupMoveOpenId === entry.id;
+                    const rawDupChoice = dupChoice[entry.id] ?? subjectFolders[0] ?? "";
+                    return (
+                      <article key={entry.id} className="dup-card">
+                        <div className="dup-card-main">
+                          <div className="dup-boxes">
+                            <div className="dup-box">
+                              <span className="dup-tag dup-tag-keep">Keep</span>
+                              <span className="dup-box-name" title={entry.duplicate_of ?? keepName}>
+                                {keepName}
+                              </span>
+                              <span className="dup-box-path" title={entry.duplicate_of ?? keepPath}>
+                                {keepPath}
+                              </span>
+                            </div>
+                            <div className="dup-box dup-box-copy">
+                              <span className="dup-tag dup-tag-copy">Copy</span>
+                              <span className="dup-box-name" title={entry.destination_path}>
+                                {entry.file_name}
+                              </span>
+                              <span className="dup-box-path" title={entry.destination_path}>
+                                {copyPath}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="dup-actions">
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => void handleReveal(entry.destination_path)}
+                            >
+                              Show
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-quiet"
+                              onClick={() => setDupMoveOpenId(moveOpen ? null : entry.id)}
+                            >
+                              Move
+                            </button>
+                            {!entry.from_disk && (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-quiet"
+                                disabled={busyId === entry.id}
+                                onClick={() =>
+                                  void runCommand(entry.id, () =>
+                                    invoke<AppSnapshot>("undo_move", { entryId: entry.id }),
+                                  )
+                                }
+                              >
+                                Undo
+                              </button>
+                            )}
+                            {dupConfirmDeleteId === entry.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-danger-solid"
+                                  disabled={busyId === entry.id}
+                                  onClick={() => void handleDeleteDuplicate(entry)}
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  disabled={busyId === entry.id}
+                                  onClick={() => setDupConfirmDeleteId(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-recycle"
+                                disabled={busyId === entry.id}
+                                onClick={() => setDupConfirmDeleteId(entry.id)}
+                              >
+                                Recycle copy
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {moveOpen && (
+                          <div className="dup-move-drawer">
+                            <label className="sr-only" htmlFor={`dup-select-${entry.id}`}>
+                              Move duplicate {entry.file_name} to folder
+                            </label>
+                            <select
+                              id={`dup-select-${entry.id}`}
+                              className={`select select-sm ${dupError[entry.id] && !rawDupChoice ? "input-error" : ""}`}
+                              aria-invalid={Boolean(dupError[entry.id] && !rawDupChoice)}
+                              value={rawDupChoice}
+                              onChange={(e) => {
+                                setDupChoice((prev) => ({
+                                  ...prev,
+                                  [entry.id]: e.target.value,
+                                }));
+                                setDupError((prev) => {
+                                  if (!prev[entry.id]) return prev;
+                                  const next = { ...prev };
+                                  delete next[entry.id];
+                                  return next;
+                                });
+                              }}
+                            >
+                              {subjectFolders.length === 0 && (
+                                <option value="">No folders yet</option>
+                              )}
+                              {subjectFolders.map((folder) => (
+                                <option key={folder} value={folder}>
+                                  {folder}
+                                </option>
+                              ))}
+                              <option value={NEW_FOLDER_SENTINEL}>New folder...</option>
+                            </select>
+                            {rawDupChoice === NEW_FOLDER_SENTINEL && (
+                              <input
+                                className={`input input-sm ${dupError[entry.id] && !(dupNewFolder[entry.id] ?? "").trim() ? "input-error" : ""}`}
+                                placeholder="New folder..."
+                                aria-label={`New folder for ${entry.file_name}`}
+                                aria-invalid={Boolean(
+                                  dupError[entry.id] && !(dupNewFolder[entry.id] ?? "").trim(),
+                                )}
+                                value={dupNewFolder[entry.id] ?? ""}
+                                onChange={(e) => {
+                                  setDupNewFolder((prev) => ({
+                                    ...prev,
+                                    [entry.id]: e.target.value,
+                                  }));
+                                  setDupError((prev) => {
+                                    if (!prev[entry.id]) return prev;
+                                    const next = { ...prev };
+                                    delete next[entry.id];
+                                    return next;
+                                  });
+                                }}
+                              />
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={busyId === entry.id}
+                              onClick={() => void handleAssignDuplicate(entry)}
+                            >
+                              Move here
+                            </button>
+                          </div>
                         )}
-                        <span>{formatTime(entry.timestamp_ms)}</span>
-                      </div>
-                      <div className="assign-bar" style={{ marginTop: 6 }}>
-                        <label className="sr-only" htmlFor={`dup-select-${entry.id}`}>
-                          Move duplicate {entry.file_name} to folder
-                        </label>
-                        <select
-                          id={`dup-select-${entry.id}`}
-                          className="select"
-                          value={dupChoice[entry.id] ?? snapshot.subject_folders[0] ?? ""}
-                          onChange={(e) =>
-                            setDupChoice((prev) => ({ ...prev, [entry.id]: e.target.value }))
-                          }
-                        >
-                          {snapshot.subject_folders.length === 0 && (
-                            <option value="">No folders yet</option>
-                          )}
-                          {snapshot.subject_folders.map((folder) => (
-                            <option key={folder} value={folder}>
-                              {folder}
-                            </option>
-                          ))}
-                        </select>
-                        <label className="sr-only" htmlFor={`dup-new-folder-${entry.id}`}>
-                          Or new folder for {entry.file_name}
-                        </label>
-                        <input
-                          id={`dup-new-folder-${entry.id}`}
-                          className="input input-sm"
-                          placeholder="Or new folder..."
-                          value={dupNewFolder[entry.id] ?? ""}
-                          onChange={(e) =>
-                            setDupNewFolder((prev) => ({
-                              ...prev,
-                              [entry.id]: e.target.value,
-                            }))
-                          }
-                        />
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={busyId === entry.id}
-                          onClick={() => void handleAssignDuplicate(entry)}
-                        >
-                          Move here
-                        </button>
-                      </div>
-                      {dupError[entry.id] && (
-                        <p className="inline-error" role="alert">
-                          {dupError[entry.id]}
-                        </p>
-                      )}
-                    </div>
-                    <div className="row-actions">
-                      <button
-                        type="button"
-                        className="btn btn-quiet"
-                        onClick={() => void handleReveal(entry.destination_path)}
-                      >
-                        <IconFolder />
-                        <span>Show</span>
-                      </button>
-                      {!entry.from_disk && (
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={busyId === entry.id}
-                          onClick={() =>
-                            void runCommand(entry.id, () =>
-                              invoke<AppSnapshot>("undo_move", { entryId: entry.id }),
-                            )
-                          }
-                        >
-                          <IconUndo />
-                          <span>Undo</span>
-                        </button>
-                      )}
-                      {dupConfirmDeleteId === entry.id ? (
-                        <>
-                          <button
-                            type="button"
-                            className="btn btn-danger-solid"
-                            disabled={busyId === entry.id}
-                            onClick={() => void handleDeleteDuplicate(entry)}
-                          >
-                            <IconTrash />
-                            <span>Confirm Recycle Bin</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn"
-                            disabled={busyId === entry.id}
-                            onClick={() => setDupConfirmDeleteId(null)}
-                          >
-                            Cancel
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-quiet btn-danger"
-                          disabled={busyId === entry.id}
-                          onClick={() => setDupConfirmDeleteId(entry.id)}
-                        >
-                          <IconTrash />
-                          <span>Delete</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+
+                        {dupError[entry.id] && (
+                          <p className="inline-error" role="alert">
+                            {dupError[entry.id]}
+                          </p>
+                        )}
+                      </article>
+                    );
+                  })}
                 </div>
                 <PaginationBar
+                  standalone
                   page={dupSlice.page}
                   totalPages={dupSlice.totalPages}
                   start={dupSlice.start}
                   end={dupSlice.end}
                   total={dupSlice.total}
+                  unit="copies"
                   onPageChange={(next) => goToPage(setDupPage, next)}
                 />
               </>
@@ -1506,193 +2085,164 @@ export default function App() {
 
         {!loading && !loadError && snapshot && view === "rules" && (
           <div className="section-stack">
-            <section className="panel sandbox-card" aria-label="Rule test sandbox">
-              <div className="sandbox-row">
-                <IconSearch />
-                <label className="sr-only" htmlFor="rule-sandbox-input">
-                  Test a sample filename
-                </label>
-                <input
-                  id="rule-sandbox-input"
-                  className="input sandbox-input"
-                  placeholder="Test a filename (e.g. midterm_math_notes.pdf)"
-                  value={sandboxName}
-                  onChange={(e) => setSandboxName(e.target.value)}
-                />
-              </div>
+            <section className="sandbox-panel" aria-label="Rule test sandbox">
+              <label className="sr-only" htmlFor="rule-sandbox-input">
+                Test a sample filename
+              </label>
+              <input
+                id="rule-sandbox-input"
+                className="sandbox-input"
+                placeholder="Test a filename, e.g. midterm_math_notes.pdf"
+                value={sandboxName}
+                onChange={(e) => setSandboxName(e.target.value)}
+              />
               {sandboxResult && (
-                <p className="sandbox-result" role="status">
-                  {sandboxResult.matched ? (
-                    <>
-                      <strong>→ {sandboxResult.folder}/</strong> ({sandboxResult.reason})
-                    </>
-                  ) : (
-                    <>
-                      <strong>→ {sandboxResult.folder ?? "Not sure"}</strong> ({sandboxResult.reason})
-                    </>
-                  )}
+                <p
+                  className={`sandbox-result ${sandboxResult.matched ? "sandbox-hit" : "sandbox-miss"}`}
+                  role="status"
+                >
+                  {sandboxName.trim()} → {sandboxResult.folder ?? "Not sure"} ({sandboxResult.reason})
                 </p>
               )}
             </section>
 
-            <section>
-              <div className="section-header">
-                <h2>Rules ({snapshot.config.rules.length})</h2>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => {
-                    setDraft(EMPTY_DRAFT);
-                    setRuleError(null);
-                    setRuleFormOpen((open) => !open);
-                  }}
-                >
-                  <IconPlus />
-                  <span>{ruleFormOpen && !draft.id ? "Close form" : "Add rule"}</span>
-                </button>
-              </div>
+            {ruleFormOpen && (
+              <form className="panel form-grid" onSubmit={(e) => void handleSaveRule(e)}>
+                <div className="field">
+                  <label htmlFor="rule-name">Rule name</label>
+                  <input
+                    id="rule-name"
+                    className="input"
+                    placeholder="e.g. IT-301"
+                    value={draft.name}
+                    onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="rule-folder">Destination folder (inside I-Ligpit)</label>
+                  <input
+                    id="rule-folder"
+                    className="input"
+                    placeholder="Defaults to rule name"
+                    value={draft.folder}
+                    onChange={(e) => setDraft((d) => ({ ...d, folder: e.target.value }))}
+                  />
+                </div>
+                <div className="field field-full">
+                  <label htmlFor="rule-keywords">Keywords (comma-separated)</label>
+                  <input
+                    id="rule-keywords"
+                    className="input"
+                    placeholder="e.g. it-301, algorithms, database"
+                    value={draft.keywords}
+                    onChange={(e) => setDraft((d) => ({ ...d, keywords: e.target.value }))}
+                  />
+                  <span className="field-hint">
+                    Matched case-insensitively against filenames, PDF text, and on-device OCR.
+                  </span>
+                </div>
+                <div className="field field-full">
+                  <label htmlFor="rule-ext">Extensions (optional, comma-separated)</label>
+                  <input
+                    id="rule-ext"
+                    className="input"
+                    placeholder="e.g. pdf, pptx, docx (leave blank for any file type)"
+                    value={draft.extensions}
+                    onChange={(e) => setDraft((d) => ({ ...d, extensions: e.target.value }))}
+                  />
+                </div>
+                <div className="form-actions">
+                  <div>{ruleError && <p className="inline-error">{ruleError}</p>}</div>
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setRuleFormOpen(false);
+                        setDraft(EMPTY_DRAFT);
+                        setRuleError(null);
+                      }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={busyId === "save-rule"}
+                    >
+                      {draft.id ? "Save changes" : "Create rule"}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
 
-              {ruleFormOpen && (
-                <form className="panel form-grid" onSubmit={(e) => void handleSaveRule(e)}>
-                  <div className="field">
-                    <label htmlFor="rule-name">Rule name</label>
-                    <input
-                      id="rule-name"
-                      className="input"
-                      placeholder="e.g. IT-301"
-                      value={draft.name}
-                      onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="rule-folder">Destination folder (inside I-Ligpit)</label>
-                    <input
-                      id="rule-folder"
-                      className="input"
-                      placeholder="Defaults to rule name"
-                      value={draft.folder}
-                      onChange={(e) => setDraft((d) => ({ ...d, folder: e.target.value }))}
-                    />
-                  </div>
-                  <div className="field field-full">
-                    <label htmlFor="rule-keywords">Keywords (comma-separated)</label>
-                    <input
-                      id="rule-keywords"
-                      className="input"
-                      placeholder="e.g. it-301, algorithms, database"
-                      value={draft.keywords}
-                      onChange={(e) => setDraft((d) => ({ ...d, keywords: e.target.value }))}
-                    />
-                    <span className="field-hint">
-                      Matched case-insensitively against filenames, PDF text, and on-device OCR.
-                    </span>
-                  </div>
-                  <div className="field field-full">
-                    <label htmlFor="rule-ext">Extensions (optional, comma-separated)</label>
-                    <input
-                      id="rule-ext"
-                      className="input"
-                      placeholder="e.g. pdf, pptx, docx (leave blank for any file type)"
-                      value={draft.extensions}
-                      onChange={(e) => setDraft((d) => ({ ...d, extensions: e.target.value }))}
-                    />
-                  </div>
-                  <div className="form-actions">
-                    <div>{ruleError && <p className="inline-error">{ruleError}</p>}</div>
-                    <div className="row-actions">
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => {
-                          setRuleFormOpen(false);
-                          setDraft(EMPTY_DRAFT);
-                          setRuleError(null);
-                        }}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        className="btn btn-primary"
-                        disabled={busyId === "save-rule"}
-                      >
-                        {draft.id ? "Save changes" : "Create rule"}
-                      </button>
-                    </div>
-                  </div>
-                </form>
-              )}
-
-              <div className="panel" style={ruleFormOpen ? { marginTop: 12 } : undefined}>
-                {snapshot.config.rules.length === 0 ? (
-                  <div className="empty-state">
-                    <IconSliders />
-                    <h2>No sorting rules active</h2>
-                    <p>
-                      All incoming non-duplicate files will go to {snapshot.config.destination_root}
-                      \Not sure until you add a subject rule.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="row-list">
-                    {snapshot.config.rules.map((rule) => (
-                      <div key={rule.id} className="row">
-                        <div className="row-main">
-                          <div className="row-title-line">
-                            <span className="row-filename">{rule.name}</span>
-                            <span className="mono-path">→ {rule.folder}/</span>
-                          </div>
-                          <div className="row-meta">
-                            <span>
-                              Keywords: {rule.keywords.length > 0 ? rule.keywords.join(", ") : "none"}
-                            </span>
-                            {rule.extensions.length > 0 && (
-                              <span>Types: {rule.extensions.join(", ")}</span>
-                            )}
-                          </div>
-                        </div>
-                        <div className="row-actions">
-                          <div className="toggle-row">
-                            <ToggleSwitch
-                              label={`Enable ${rule.name}`}
-                              checked={rule.enabled}
-                              disabled={busyId === rule.id}
-                              onChange={(checked) =>
-                                void runCommand(rule.id, () =>
-                                  invoke<AppSnapshot>("update_rule", {
-                                    rule: { ...rule, enabled: checked },
-                                  }),
-                                )
-                              }
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            className="btn btn-quiet"
-                            aria-label={`Edit ${rule.name}`}
-                            onClick={() => startEditRule(rule)}
-                          >
-                            <IconEdit />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-quiet btn-danger"
-                            aria-label={`Delete ${rule.name}`}
-                            disabled={busyId === rule.id}
-                            onClick={() =>
-                              void runCommand(rule.id, () =>
-                                invoke<AppSnapshot>("delete_rule", { ruleId: rule.id }),
-                              )
-                            }
-                          >
-                            <IconTrash />
-                          </button>
+            <section className="panel" aria-label="Configured rules">
+              {snapshot.config.rules.length === 0 ? (
+                <div className="empty-state">
+                  <h2>No sorting rules active</h2>
+                  <p>
+                    All incoming non-duplicate files go to {destRoot}\Not sure until you add a
+                    subject rule.
+                  </p>
+                </div>
+              ) : (
+                <div className="row-list">
+                  {snapshot.config.rules.map((rule) => (
+                    <div key={rule.id} className="row">
+                      <div className="row-main">
+                        <span className="row-filename">
+                          {rule.name} — {rule.folder}/
+                        </span>
+                        <div className="row-meta">
+                          <span>
+                            {rule.keywords.length > 0 ? rule.keywords.join(", ") : "No keywords"}
+                          </span>
+                          {rule.extensions.length > 0 && (
+                            <span>.{rule.extensions.join(", .")}</span>
+                          )}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                      <div className="row-actions">
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${rule.enabled ? "btn-rule-on" : ""}`}
+                          disabled={busyId === rule.id}
+                          aria-pressed={rule.enabled}
+                          onClick={() =>
+                            void runCommand(rule.id, () =>
+                              invoke<AppSnapshot>("update_rule", {
+                                rule: { ...rule, enabled: !rule.enabled },
+                              }),
+                            )
+                          }
+                        >
+                          {rule.enabled ? "On" : "Off"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => startEditRule(rule)}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          disabled={busyId === rule.id}
+                          onClick={() =>
+                            void runCommand(rule.id, () =>
+                              invoke<AppSnapshot>("delete_rule", { ruleId: rule.id }),
+                            )
+                          }
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
 
             <section>
@@ -1701,10 +2251,10 @@ export default function App() {
               </div>
               <div className="panel">
                 <div className="folder-list">
-                  {snapshot.subject_folders.length === 0 ? (
+                  {subjectFolders.length === 0 ? (
                     <span className="field-hint">No custom subject folders created yet.</span>
                   ) : (
-                    snapshot.subject_folders.map((folder) => (
+                    subjectFolders.map((folder) => (
                       <span key={folder} className="folder-item">
                         <IconFolder />
                         <span>{folder}</span>
@@ -1722,7 +2272,7 @@ export default function App() {
                       value={newFolderName}
                       onChange={(e) => setNewFolderName(e.target.value)}
                     />
-                    <button type="submit" className="btn" disabled={busyId === "create-folder"}>
+                    <button type="submit" className="btn btn-sm" disabled={busyId === "create-folder"}>
                       <IconPlus />
                       <span>Create</span>
                     </button>
@@ -1741,292 +2291,425 @@ export default function App() {
         )}
 
         {!loading && !loadError && snapshot && view === "settings" && (
-          <div className="section-stack">
-            <section>
-              <div className="section-header">
-                <h2>Sorted library folder</h2>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={busyId === "change-dest"}
-                  onClick={() => void handleChangeDestinationRoot()}
-                >
-                  <IconFolder />
-                  <span>Change folder</span>
-                </button>
-              </div>
-              <div className="panel">
-                <div className="row">
-                  <div className="row-main">
-                    <span className="mono-path">{snapshot.config.destination_root}</span>
-                    <span className="field-hint">
-                      Subject folders, Not sure/, and _Duplicates/ live inside this folder.
-                      Existing moved files stay where they are until moved manually.
-                    </span>
-                  </div>
+          <div className="settings-grid">
+            <div className="settings-col">
+              <section className="settings-card">
+                <h2>Library folder</h2>
+                <span className="mono-path">{destRoot}</span>
+                <div className="settings-actions">
                   <button
                     type="button"
-                    className="btn"
+                    className="btn btn-sm"
+                    disabled={busyId === "change-dest"}
+                    onClick={() => void handleChangeDestinationRoot()}
+                  >
+                    Change folder
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-quiet"
                     onClick={() =>
                       void invoke("open_destination_root").catch((err) =>
                         setDestError(formatIpcError(err)),
                       )
                     }
                   >
-                    <IconFolder />
-                    <span>Open</span>
+                    Open
                   </button>
                 </div>
                 {destError && (
-                  <div style={{ padding: "0 18px 14px" }}>
-                    <p className="inline-error" role="alert">
-                      {destError}
-                    </p>
-                  </div>
+                  <p className="inline-error" role="alert">
+                    {destError}
+                  </p>
                 )}
-              </div>
-            </section>
+              </section>
 
-            <section>
-              <div className="section-header">
+              <section className="settings-card">
                 <h2>Watched folders</h2>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={busyId === "add-watched"}
-                  onClick={() => void handleAddWatchedFolder()}
-                >
-                  <IconPlus />
-                  <span>Add folder</span>
-                </button>
-              </div>
-              <div className="panel">
                 {snapshot.config.watched_dirs.length === 0 ? (
-                  <div className="empty-state">
-                    <IconFolder />
-                    <h2>No watched folders</h2>
-                    <p>Add Downloads, Screenshots, or any folder you want I-Ligpit to watch.</p>
-                  </div>
+                  <span className="field-hint">
+                    No watched folders yet. Add Downloads or Screenshots.
+                  </span>
                 ) : (
-                  <div className="row-list">
+                  <div className="settings-path-list">
                     {snapshot.config.watched_dirs.map((dir) => (
-                      <div key={dir} className="row">
-                        <div className="row-main">
-                          <span className="mono-path">{dir}</span>
-                        </div>
+                      <div key={dir} className="settings-path-item">
+                        <span className="mono-path">{dir}</span>
                         <button
                           type="button"
-                          className="btn btn-quiet btn-danger"
+                          className="btn btn-quiet btn-sm btn-danger"
                           disabled={busyId === `rm-${dir}`}
                           onClick={() => void handleRemoveWatchedFolder(dir)}
                         >
-                          <IconTrash />
-                          <span>Remove</span>
+                          Remove
                         </button>
                       </div>
                     ))}
                   </div>
                 )}
+                <div className="settings-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busyId === "add-watched"}
+                    onClick={() => void handleAddWatchedFolder()}
+                  >
+                    Add folder
+                  </button>
+                </div>
                 {watchedError && (
-                  <div style={{ padding: "0 18px 14px" }}>
-                    <p className="inline-error" role="alert">
-                      {watchedError}
-                    </p>
-                  </div>
+                  <p className="inline-error" role="alert">
+                    {watchedError}
+                  </p>
                 )}
-              </div>
-            </section>
+              </section>
 
-            <section>
-              <div className="section-header">
+              <section className="settings-card">
+                <h2>Sorting &amp; startup</h2>
+                <div className="settings-check-list">
+                  <label className="settings-check-row">
+                    <span className="settings-check-copy">
+                      <span className="settings-check-title">Dry-run preview</span>
+                      <span className="field-hint">Log proposed moves without moving files.</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={snapshot.config.dry_run}
+                      disabled={busyId === "dry-run"}
+                      onChange={(e) =>
+                        void runCommand("dry-run", () =>
+                          invoke<AppSnapshot>("set_dry_run", { enabled: e.target.checked }),
+                        )
+                      }
+                    />
+                  </label>
+
+                  <label className="settings-check-row">
+                    <span className="settings-check-copy">
+                      <span className="settings-check-title">
+                        Global shortcut ({snapshot.shortcut_label})
+                      </span>
+                      <span className="field-hint">
+                        Toggle Iggy&apos;s helper popover from anywhere.
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={snapshot.config.shortcut_enabled}
+                      disabled={busyId === "shortcut"}
+                      onChange={(e) =>
+                        void runCommand("shortcut", () =>
+                          invoke<AppSnapshot>("set_shortcut_enabled", {
+                            enabled: e.target.checked,
+                          }),
+                        )
+                      }
+                    />
+                  </label>
+                  {snapshot.shortcut_status && (
+                    <p className="inline-error" role="alert">
+                      {snapshot.shortcut_status}
+                    </p>
+                  )}
+
+                  <label className="settings-check-row">
+                    <span className="settings-check-copy">
+                      <span className="settings-check-title">Start with Windows</span>
+                      <span className="field-hint">Launch quietly with Iggy when you sign in.</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={snapshot.autostart_enabled}
+                      disabled={busyId === "autostart"}
+                      onChange={(e) =>
+                        void runCommand("autostart", () =>
+                          invoke<AppSnapshot>("set_autostart", { enabled: e.target.checked }),
+                        )
+                      }
+                    />
+                  </label>
+                </div>
+              </section>
+            </div>
+
+            <div className="settings-col">
+              <section className="settings-card">
                 <h2>Iggy companion</h2>
-              </div>
-              <div className="panel">
-                <div className="row">
-                  <div className="row-main">
-                    <label htmlFor="set-show-iggy" className="row-filename">
-                      Show Iggy
-                    </label>
-                    <span className="field-hint">
-                      Keep 3D Iggy on your taskbar floor or tucked as a side face tab.
+                <div className="settings-check-list">
+                  <label className="settings-check-row">
+                    <span className="settings-check-copy">
+                      <span className="settings-check-title">Show Iggy</span>
+                      <span className="field-hint">On the taskbar or as a side tab.</span>
                     </span>
-                  </div>
-                  <ToggleSwitch
-                    id="set-show-iggy"
-                    checked={snapshot.config.mascot.enabled}
-                    disabled={busyId === "mascot-enabled"}
-                    onChange={(enabled) =>
-                      void runCommand("mascot-enabled", () =>
-                        invoke<AppSnapshot>("set_mascot_settings", { enabled }),
-                      )
-                    }
-                  />
-                </div>
+                    <input
+                      type="checkbox"
+                      checked={snapshot.config.mascot.enabled}
+                      disabled={busyId === "mascot-enabled"}
+                      onChange={(e) =>
+                        void runCommand("mascot-enabled", () =>
+                          invoke<AppSnapshot>("set_mascot_settings", { enabled: e.target.checked }),
+                        )
+                      }
+                    />
+                  </label>
 
-                <div className="row">
-                  <div className="row-main">
-                    <label htmlFor="set-autowalk" className="row-filename">
-                      Auto-walk &amp; rest
-                    </label>
-                    <span className="field-hint">
-                      Walks gently along the taskbar floor and pauses to stand or sit.
+                  <label className="settings-check-row">
+                    <span className="settings-check-copy">
+                      <span className="settings-check-title">Auto-walk &amp; rest</span>
+                      <span className="field-hint">Walks along the taskbar floor.</span>
                     </span>
-                  </div>
-                  <ToggleSwitch
-                    id="set-autowalk"
-                    checked={snapshot.config.mascot.mode === "patrol"}
-                    disabled={busyId === "mascot-mode"}
-                    onChange={(checked) =>
-                      void runCommand("mascot-mode", () =>
-                        invoke<AppSnapshot>("set_mascot_settings", {
-                          mode: checked ? "patrol" : "stand",
-                        }),
-                      )
-                    }
-                  />
-                </div>
+                    <input
+                      type="checkbox"
+                      checked={snapshot.config.mascot.mode === "patrol"}
+                      disabled={busyId === "mascot-mode"}
+                      onChange={(e) =>
+                        void runCommand("mascot-mode", () =>
+                          invoke<AppSnapshot>("set_mascot_settings", {
+                            mode: e.target.checked ? "patrol" : "stand",
+                          }),
+                        )
+                      }
+                    />
+                  </label>
 
-                <div className="row">
-                  <div className="row-main">
-                    <label htmlFor="set-fullscreen" className="row-filename">
-                      Auto-hide in fullscreen
-                    </label>
-                    <span className="field-hint">
-                      Tucks Iggy away during fullscreen videos, presentations, or games.
+                  <label className="settings-check-row">
+                    <span className="settings-check-copy">
+                      <span className="settings-check-title">Hide in fullscreen</span>
+                      <span className="field-hint">For videos, slides and games.</span>
                     </span>
-                  </div>
-                  <ToggleSwitch
-                    id="set-fullscreen"
-                    checked={snapshot.config.mascot.auto_hide_fullscreen}
-                    disabled={busyId === "mascot-fs"}
-                    onChange={(checked) =>
-                      void runCommand("mascot-fs", () =>
-                        invoke<AppSnapshot>("set_mascot_settings", {
-                          autoHideFullscreen: checked,
-                        }),
-                      )
-                    }
-                  />
-                </div>
+                    <input
+                      type="checkbox"
+                      checked={snapshot.config.mascot.auto_hide_fullscreen}
+                      disabled={busyId === "mascot-fs"}
+                      onChange={(e) =>
+                        void runCommand("mascot-fs", () =>
+                          invoke<AppSnapshot>("set_mascot_settings", {
+                            autoHideFullscreen: e.target.checked,
+                          }),
+                        )
+                      }
+                    />
+                  </label>
 
-                <div className="row">
-                  <div className="row-main">
-                    <label htmlFor="set-sound" className="row-filename">
-                      Subtle sound effects
-                    </label>
-                    <span className="field-hint">
-                      Soft synthesized pop and chime on drops and sorted moves (off by default).
+                  <label className="settings-check-row">
+                    <span className="settings-check-copy">
+                      <span className="settings-check-title">Sound effects</span>
+                      <span className="field-hint">Soft pop and chime.</span>
                     </span>
-                  </div>
-                  <ToggleSwitch
-                    id="set-sound"
-                    checked={snapshot.config.mascot.sound_enabled}
-                    disabled={busyId === "mascot-sound"}
-                    onChange={(checked) =>
-                      void runCommand("mascot-sound", () =>
-                        invoke<AppSnapshot>("set_mascot_settings", {
-                          soundEnabled: checked,
-                        }),
-                      )
-                    }
-                  />
-                </div>
+                    <input
+                      type="checkbox"
+                      checked={snapshot.config.mascot.sound_enabled}
+                      disabled={busyId === "mascot-sound"}
+                      onChange={(e) =>
+                        void runCommand("mascot-sound", () =>
+                          invoke<AppSnapshot>("set_mascot_settings", {
+                            soundEnabled: e.target.checked,
+                          }),
+                        )
+                      }
+                    />
+                  </label>
 
-                <div className="row">
-                  <div className="row-main">
-                    <label htmlFor="set-reduced" className="row-filename">
-                      Reduced motion
-                    </label>
-                    <span className="field-hint">
-                      Pauses walking and idle animations for calm stillness.
+                  <label className="settings-check-row">
+                    <span className="settings-check-copy">
+                      <span className="settings-check-title">Reduced motion</span>
+                      <span className="field-hint">Pauses animations.</span>
                     </span>
-                  </div>
-                  <ToggleSwitch
-                    id="set-reduced"
-                    checked={snapshot.config.mascot.reduced_motion}
-                    disabled={busyId === "mascot-reduced"}
-                    onChange={(checked) =>
-                      void runCommand("mascot-reduced", () =>
-                        invoke<AppSnapshot>("set_mascot_settings", {
-                          reducedMotion: checked,
-                        }),
-                      )
-                    }
-                  />
+                    <input
+                      type="checkbox"
+                      checked={snapshot.config.mascot.reduced_motion}
+                      disabled={busyId === "mascot-reduced"}
+                      onChange={(e) =>
+                        void runCommand("mascot-reduced", () =>
+                          invoke<AppSnapshot>("set_mascot_settings", {
+                            reducedMotion: e.target.checked,
+                          }),
+                        )
+                      }
+                    />
+                  </label>
                 </div>
 
                 {(snapshot.config.mascot.peek_edge === "left" ||
                   snapshot.config.mascot.peek_edge === "right") && (
-                  <div className="row">
-                    <div className="row-main">
-                      <span className="row-filename">Iggy is peeking from the side</span>
-                      <span className="field-hint">Bring full 3D Iggy back onto the taskbar floor.</span>
-                    </div>
+                  <div className="settings-actions">
                     <button
                       type="button"
-                      className="btn"
-                      onClick={() => void invoke("undock_mascot").catch((err) => setBannerError(formatIpcError(err)))}
+                      className="btn btn-sm"
+                      onClick={() =>
+                        void invoke("undock_mascot").catch((err) =>
+                          setBannerError(formatIpcError(err)),
+                        )
+                      }
                     >
                       Bring Iggy out
                     </button>
                   </div>
                 )}
-              </div>
-            </section>
-
-            <section>
-              <div className="section-header">
-                <h2>Shortcuts &amp; startup</h2>
-              </div>
-              <div className="panel">
-                <div className="row">
-                  <div className="row-main">
-                    <label htmlFor="set-shortcut" className="row-filename">
-                      Global shortcut ({snapshot.shortcut_label})
-                    </label>
-                    <span className="field-hint">
-                      Toggle Iggy&apos;s helper popover from anywhere. Press Ctrl+Z inside I-Ligpit to undo the last move.
-                    </span>
-                    {snapshot.shortcut_status && (
-                      <p className="inline-error" role="alert" style={{ marginTop: 4 }}>
-                        {snapshot.shortcut_status}
-                      </p>
+              </section>
+            </div>
+          </div>
+        )}
+        {scanProgress && !scanModalHidden && (
+          <div className="modal-backdrop">
+            <div
+              className="scan-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="scan-modal-title"
+            >
+              <div className="scan-modal-head">
+                <div>
+                  <div className="scan-modal-title-row">
+                    {scanProgress.active ? (
+                      scanProgress.paused ? <IconPause /> : <IconRefresh />
+                    ) : scanProgress.cancelled ? (
+                      <IconAlert />
+                    ) : (
+                      <IconCheck />
                     )}
+                    <h2 id="scan-modal-title">
+                      {scanProgress.active
+                        ? scanProgress.paused
+                          ? scanProgress.kind === "not_sure"
+                            ? "Re-scan paused"
+                            : "Scan paused"
+                          : scanProgress.kind === "not_sure"
+                            ? "Re-scanning Not sure"
+                            : "Scanning watched folders"
+                        : scanProgress.cancelled
+                          ? scanProgress.kind === "not_sure"
+                            ? "Re-scan stopped"
+                            : "Scan stopped"
+                          : scanProgress.kind === "not_sure"
+                            ? "Re-scan finished"
+                            : "Scan finished"}
+                    </h2>
                   </div>
-                  <ToggleSwitch
-                    id="set-shortcut"
-                    checked={snapshot.config.shortcut_enabled}
-                    disabled={busyId === "shortcut"}
-                    onChange={(enabled) =>
-                      void runCommand("shortcut", () =>
-                        invoke<AppSnapshot>("set_shortcut_enabled", { enabled }),
-                      )
-                    }
-                  />
+                  <p className="scan-modal-sub">
+                    {scanProgress.active
+                      ? scanProgress.total > 0
+                        ? `Batch ${scanProgress.batch_number} · ${scanProgress.current} / ${scanProgress.total}${scanProgress.remaining > 0 ? ` (${scanProgress.remaining} left after this batch)` : ""}`
+                        : "Listing files..."
+                      : formatScanSummary(scanProgress)}
+                  </p>
                 </div>
-
-                <div className="row">
-                  <div className="row-main">
-                    <label htmlFor="set-autostart" className="row-filename">
-                      Start with Windows
-                    </label>
-                    <span className="field-hint">
-                      Launches quietly with Iggy ready in the corner when you sign in.
-                    </span>
-                  </div>
-                  <ToggleSwitch
-                    id="set-autostart"
-                    checked={snapshot.autostart_enabled}
-                    disabled={busyId === "autostart"}
-                    onChange={(enabled) =>
-                      void runCommand("autostart", () =>
-                        invoke<AppSnapshot>("set_autostart", { enabled }),
-                      )
-                    }
-                  />
-                </div>
+                <button
+                  type="button"
+                  className="btn btn-quiet btn-sm"
+                  aria-label={scanProgress.active ? "Hide scan popup" : "Close scan popup"}
+                  onClick={() =>
+                    scanProgress.active ? setScanModalHidden(true) : setScanProgress(null)
+                  }
+                >
+                  <IconClose />
+                </button>
               </div>
-            </section>
+
+              {scanProgress.active && (
+                <>
+                  <div className="progress-track" aria-hidden="true">
+                    <div
+                      className="progress-fill"
+                      style={{
+                        width:
+                          scanProgress.total > 0
+                            ? `${Math.min(100, Math.round((scanProgress.current / scanProgress.total) * 100))}%`
+                            : "12%",
+                      }}
+                    />
+                  </div>
+                  {scanProgress.current_file && (
+                    <span className="mono-path scan-current-file" title={scanProgress.current_file}>
+                      {scanProgress.current_file}
+                    </span>
+                  )}
+                </>
+              )}
+
+              <div className="scan-modal-stats">
+                <span className="scan-stat-chip scan-stat-sorted">{scanProgress.moved} sorted</span>
+                <span className="scan-stat-chip scan-stat-review">
+                  {scanProgress.needs_review} Not sure
+                </span>
+                <span className="scan-stat-chip scan-stat-dup">
+                  {scanProgress.duplicate} duplicate
+                </span>
+                {scanProgress.dry_run > 0 && (
+                  <span className="scan-stat-chip">{scanProgress.dry_run} previewed</span>
+                )}
+                {!scanProgress.active && scanProgress.remaining > 0 && (
+                  <span className="scan-stat-chip">{scanProgress.remaining} left</span>
+                )}
+              </div>
+
+              <label className="scan-modal-option">
+                <input
+                  type="checkbox"
+                  checked={scanUntilDone}
+                  onChange={(e) => void handleToggleScanUntilDone(e.target.checked)}
+                />
+                <span>Scan until done (intervals of 50)</span>
+              </label>
+
+              <div className="scan-modal-actions">
+                {scanProgress.active ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setScanModalHidden(true)}
+                    >
+                      Hide
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void handleToggleScanPause()}
+                    >
+                      {scanProgress.paused ? <IconPlay /> : <IconPause />}
+                      <span>{scanProgress.paused ? "Resume" : "Pause"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      onClick={() => void handleCancelScan()}
+                    >
+                      Stop
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setScanProgress(null)}
+                    >
+                      Close
+                    </button>
+                    {scanProgress.remaining > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={!snapshot || snapshot.config.paused}
+                        onClick={() =>
+                          void (scanProgress.kind === "not_sure"
+                            ? handleRescanNotSure(true)
+                            : handleScanNow(true))
+                        }
+                      >
+                        <IconRefresh />
+                        <span>
+                          {scanUntilDone
+                            ? `${scanProgress.kind === "not_sure" ? "Re-scan" : "Scan"} remaining (${scanProgress.remaining})`
+                            : `${scanProgress.kind === "not_sure" ? "Re-scan" : "Scan"} next 50 (${scanProgress.remaining} left)`}
+                        </span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
           </div>
         )}
       </main>

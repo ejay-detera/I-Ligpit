@@ -644,7 +644,8 @@ pub fn assign_not_sure_file(
 fn validate_single_file_name(raw: &str) -> AppResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
-        || trimmed.contains("..")
+        || trimmed == "."
+        || trimmed == ".."
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains(':')
@@ -1348,6 +1349,27 @@ mod tests {
             assign_disk_not_sure_file("../escape.pdf", "School", &cfg, &mut index, &mut history),
             Err(AppError::PathEscape(_))
         ));
+        assert!(matches!(
+            assign_disk_not_sure_file("..\\escape.pdf", "School", &cfg, &mut index, &mut history),
+            Err(AppError::PathEscape(_))
+        ));
+        assert!(matches!(
+            assign_disk_not_sure_file("..", "School", &cfg, &mut index, &mut history),
+            Err(AppError::PathEscape(_))
+        ));
+        assert!(matches!(
+            assign_disk_not_sure_file(".", "School", &cfg, &mut index, &mut history),
+            Err(AppError::PathEscape(_))
+        ));
+
+        let double_dot = cfg.not_sure_dir().join("Student, Alex P..xlsx");
+        fs::write(&double_dot, b"double dot name").unwrap();
+        let moved_dd =
+            assign_disk_not_sure_file("Student, Alex P..xlsx", "School", &cfg, &mut index, &mut history)
+                .unwrap();
+        assert_eq!(moved_dd.status, ActionStatus::Moved);
+        assert!(!double_dot.exists());
+        assert!(moved_dd.destination_path.exists());
 
         let moved = assign_disk_not_sure_file("mystery_doc.pdf", "IT-301", &cfg, &mut index, &mut history)
             .unwrap();
