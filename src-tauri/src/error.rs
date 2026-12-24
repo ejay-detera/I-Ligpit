@@ -28,7 +28,7 @@ impl AppError {
 
     pub fn path_escape(path: &Path) -> Self {
         Self::PathEscape(format!(
-            "Refused path outside configured SnapShelf roots: {}",
+            "Refused path outside configured I-Ligpit roots: {}",
             path.display()
         ))
     }

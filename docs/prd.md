@@ -1,8 +1,8 @@
-# PRD & Verifiable Feature Map: SnapShelf
+# PRD & Verifiable Feature Map: I-Ligpit
 
 **Updated:** 2026-12-23 · **Owner:** ejay-detera · **Source of truth:** [`foundation.md`](foundation.md)
 
-> **Two jobs, one lean file:** defines *what* SnapShelf does and maps each feature to its entry point and runtime verification check. Status marks: `verified`, `partial`, `planned`, `unassessed`, `cut`.
+> **Two jobs, one lean file:** defines *what* I-Ligpit does and maps each feature to its entry point and runtime verification check. Status marks: `verified`, `partial`, `planned`, `unassessed`, `cut`.
 
 ## 1. Feature Map
 
@@ -15,7 +15,7 @@
 | F-05 | 1-Click Undo & Activity History (no OCR text persisted) | Must | partial | `src-tauri/src/history.rs`, `src-tauri/src/mover.rs`, `src/App.tsx` | Rust engine + Undo conflict/no-OCR-leak tests passing; UI Undo wired (`pnpm build` + `impeccable detect` clean); live Tauri click check pending |
 | F-06 | Subject Rules Manager & Tray-First UI (Pause/Resume, Dry-Run, Autostart) | Must | partial | `src-tauri/src/lib.rs`, `src/App.tsx`, `src/App.css` | Rule/preset CRUD verified (`config::tests`); React Operate UI + Windows system tray built (autostart toggle + live visual check pending Phase 4) |
 | F-07 | Cloud AI / LLM Categorization | — | cut | — | Excluded for v1 privacy boundary (`ADR-0002`) |
-| F-08 | Snappy 3D Desktop Mascot, Quick Helper Popover, Batch Drop-to-Sort (max 10) & Brand Refresh | Should | verified | `src-tauri/src/mascot.rs`, `src-tauri/src/mover.rs`, `src/mascot/`, `src/popover/`, `src/assets/snappy-face.svg` | Merged to `staging` (`PR #4`); `cargo test` (`mascot::tests`, `mover::tests`, `config::tests`), `pnpm build`, `impeccable detect` clean; live Windows physics/tab verification ongoing |
+| F-08 | Iggy 3D Desktop Mascot, Quick Helper Popover, Batch Drop-to-Sort (max 10) & Brand Refresh | Should | verified | `src-tauri/src/mascot.rs`, `src-tauri/src/mover.rs`, `src/mascot/`, `src/popover/`, `src/assets/snappy-face.svg` | Merged to `staging` (`PR #4`); `cargo test` (`mascot::tests`, `mover::tests`, `config::tests`), `pnpm build`, `impeccable detect` clean; live Windows physics/tab verification ongoing |
 | F-09 | Daily-Driver Power Pack (`Settings` tab, Watched Folders + OneDrive + Hot-Reload, `Not sure/` Learning Loop, Rule Sandbox, `Alt+Shift+S` + `Ctrl+Z`, Autostart, Windows NSIS/MSI) | Should | verified | `src-tauri/src/config.rs`, `src-tauri/src/classifier.rs`, `src-tauri/src/lib.rs`, `src/App.tsx`, `src/popover/PopoverApp.tsx` | Merged to `staging` (`PR #5`, `PR #6`, `PR #7`); `cargo test`, `pnpm build`, `cargo clippy`, `impeccable detect` clean |
 | F-10 | Low-Load Async Background Scanner, Disk Reconciliation, `Not sure/` Re-Scan & Recycle-Bin Duplicate Cleanup | Must | verified | `src-tauri/src/lib.rs`, `src-tauri/src/mover.rs`, `src-tauri/src/duplicates.rs`, `src-tauri/src/config.rs`, `src/App.tsx`, `src/popover/PopoverApp.tsx` | `cargo test` (`duplicates::tests::bounded_hash_*`, `mover::tests::duplicate_move_and_recycle_delete_*`, `mover::tests::rescan_not_sure_*`, `tests::reconcile_disk_entries_*`), `pnpm build`, `cargo clippy`, `impeccable detect` clean |
 
@@ -25,10 +25,10 @@ Every story requires at least one **happy-path** criterion and one **error/failu
 
 ### F-01 — Folder Watcher & Incomplete-Download Filter
 
-> As a **student**, I want SnapShelf to watch my Downloads and Screenshots folders automatically so that I never have to sort files manually mid-class.
+> As a **student**, I want I-Ligpit to watch my Downloads and Screenshots folders automatically so that I never have to sort files manually mid-class.
 
-- **Happy path:** Given a finished file saved in a watched folder, when file size/lock stabilizes, then SnapShelf queues it for classification.
-- **Error / edge path:** Given an active browser download (`.crdownload`, `.part`, `.tmp`) or a Windows-locked file, when watch events fire, then SnapShelf skips or retries with backoff without crashing or corrupting the download.
+- **Happy path:** Given a finished file saved in a watched folder, when file size/lock stabilizes, then I-Ligpit queues it for classification.
+- **Error / edge path:** Given an active browser download (`.crdownload`, `.part`, `.tmp`) or a Windows-locked file, when watch events fire, then I-Ligpit skips or retries with backoff without crashing or corrupting the download.
 - **Error states required:** watched folder missing/deleted warning in UI; bounded retry error logged (path + error code only).
 - **Negative test:** `watcher_ignores_partial_and_locked_files` (planned, Phase 1).
 
@@ -36,31 +36,31 @@ Every story requires at least one **happy-path** criterion and one **error/failu
 
 > As a **student**, I want unnamed PDFs (`document(3).pdf`) and screenshots sorted by what they contain without sending private images off my laptop.
 
-- **Happy path:** Given a file matching a filename rule, PDF text keyword, or Windows OCR keyword above confidence threshold, then SnapShelf assigns that subject folder and drops OCR text from memory immediately.
-- **Error / edge path:** Given a corrupt PDF, dark/unreadable screenshot, or missing Windows OCR language pack, then SnapShelf returns a safe low-confidence outcome and routes to `Not sure/` (never logs OCR text or panics).
+- **Happy path:** Given a file matching a filename rule, PDF text keyword, or Windows OCR keyword above confidence threshold, then I-Ligpit assigns that subject folder and drops OCR text from memory immediately.
+- **Error / edge path:** Given a corrupt PDF, dark/unreadable screenshot, or missing Windows OCR language pack, then I-Ligpit returns a safe low-confidence outcome and routes to `Not sure/` (never logs OCR text or panics).
 - **Negative test:** `classifier_routes_unreadable_and_low_confidence_to_not_sure` (planned, Phase 2).
 
 ### F-03 — Safe Mover, `Not sure/` Folder & Dry-Run Mode
 
-> As a **student**, I want zero lost files and safe handling when SnapShelf isn't sure where something belongs.
+> As a **student**, I want zero lost files and safe handling when I-Ligpit isn't sure where something belongs.
 
-- **Happy path:** Given dry-run is off and confidence passes threshold, then the file moves atomically to the target subject folder, appending ` (1)` on name collisions. Given dry-run is on (first-run default), SnapShelf records the *proposed* move without touching disk.
-- **Error / edge path:** Given a destination outside configured roots, a read-only target, or disk-full error, then SnapShelf refuses the move and displays an actionable error banner while leaving the source file untouched.
+- **Happy path:** Given dry-run is off and confidence passes threshold, then the file moves atomically to the target subject folder, appending ` (1)` on name collisions. Given dry-run is on (first-run default), I-Ligpit records the *proposed* move without touching disk.
+- **Error / edge path:** Given a destination outside configured roots, a read-only target, or disk-full error, then I-Ligpit refuses the move and displays an actionable error banner while leaving the source file untouched.
 - **Negative test:** `mover_rejects_path_escape_and_preserves_collisions` (planned, Phase 1).
 
 ### F-04 — SHA-256 Duplicate Detection
 
 > As a **student**, I want duplicate downloads caught without ever deleting a file automatically.
 
-- **Happy path:** Given a newly saved file whose SHA-256 matches an indexed file, then SnapShelf flags it and moves the copy to `_Duplicates/` (or keeps it flagged for review) referencing the original path.
-- **Error / edge path:** Given the previously indexed original was moved/deleted externally, then SnapShelf detects the stale index entry and classifies the new file normally instead of falsely calling it a duplicate.
+- **Happy path:** Given a newly saved file whose SHA-256 matches an indexed file, then I-Ligpit flags it and moves the copy to `_Duplicates/` (or keeps it flagged for review) referencing the original path.
+- **Error / edge path:** Given the previously indexed original was moved/deleted externally, then I-Ligpit detects the stale index entry and classifies the new file normally instead of falsely calling it a duplicate.
 - **Negative test:** `duplicates_never_deletes_and_handles_stale_index` (planned, Phase 1).
 
 ### F-05 — 1-Click Undo & Activity History
 
 > As a **student**, I want to undo any misplaced file with one click so that I trust the app running in the background.
 
-- **Happy path:** Given a recorded move in Activity History, when the user clicks **Undo**, then SnapShelf moves the file back to its original path and marks the entry reverted.
+- **Happy path:** Given a recorded move in Activity History, when the user clicks **Undo**, then I-Ligpit moves the file back to its original path and marks the entry reverted.
 - **Error / edge path:** Given the original filename is now occupied or the moved file was manually renamed/deleted, then Undo reports an explicit conflict error (or restores with collision suffix on confirmation) without overwriting either file.
 - **Negative test:** `undo_refuses_silent_overwrite_and_persists_no_ocr_text` (planned, Phase 1).
 

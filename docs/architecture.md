@@ -1,4 +1,4 @@
-# Architecture: SnapShelf
+# Architecture: I-Ligpit
 
 **Updated:** 2026-12-23 · **Source of truth:** [`foundation.md`](foundation.md) · **Decisions:** [`adr/README.md`](adr/README.md)
 

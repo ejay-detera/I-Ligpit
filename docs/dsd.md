@@ -1,4 +1,4 @@
-# Design System & Anti-Slop Craft: SnapShelf
+# Design System & Anti-Slop Craft: I-Ligpit
 
 **Token authority:** `src/App.css` · **Appearance:** Light & Dark (system-aware, tokens in `src/App.css`) · **Platform:** Windows Desktop (WebView2)
 
@@ -9,8 +9,8 @@
 | Surface | Mode | Audience & primary task | One primary action | Success condition |
 |---|---|---|---|---|
 | Main Window (Activity / Rules / Review) | `Operate` | Student glancing at sorted files, reviewing `Not sure/` & `_Duplicates/`, editing subject rules | `Undo` (on Activity rows) / `Add rule` (on Rules) | Zero panic; instant confidence what moved and why |
-| System Tray Menu | `Operate` | Student mid-class needing fast toggle | `Pause / Resume` or `Open SnapShelf` | One click, zero focus disruption |
-| Snappy Mascot & Quick Helper Popover | `Operate` (companion) | Student working across apps wanting glanceable status, quick Undo, or drag-and-drop sorting | `Open full app` (popover) / drop file onto Snappy | Instant helper access; hides cleanly on blur or fullscreen |
+| System Tray Menu | `Operate` | Student mid-class needing fast toggle | `Pause / Resume` or `Open I-Ligpit` | One click, zero focus disruption |
+| Iggy Mascot & Quick Helper Popover | `Operate` (companion) | Student working across apps wanting glanceable status, quick Undo, or drag-and-drop sorting | `Open full app` (popover) / drop file onto Iggy | Instant helper access; hides cleanly on blur or fullscreen |
 
 ## 2. Hard Floor — Anti-Slop Bans (Don't → Do)
 

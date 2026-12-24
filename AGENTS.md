@@ -1,4 +1,4 @@
-# SnapShelf — Agent Map
+# I-Ligpit — Agent Map
 
 On-device Windows desktop app that watches Downloads and Screenshots, classifies files locally (filename rules, PDF text, Windows native OCR), moves them into subject folders, flags duplicates without deleting, and supports 1-click Undo. Stack: Tauri v2 (Rust) + React 19 + TypeScript + Vite. Default integration branch: `staging`.
 

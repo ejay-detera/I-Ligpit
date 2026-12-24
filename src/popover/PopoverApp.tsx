@@ -93,13 +93,13 @@ export default function PopoverApp() {
     void loadState();
 
     const listeners: Promise<() => void>[] = [
-      listen<AppSnapshot>("snapshelf://state-changed", (e) => {
+      listen<AppSnapshot>("iligpit://state-changed", (e) => {
         setSnapshot(e.payload);
       }),
-      listen<DropBatchSummary>("snapshelf://drop-batch-result", (e) => {
+      listen<DropBatchSummary>("iligpit://drop-batch-result", (e) => {
         setBatchNote(formatBatchSummary(e.payload));
       }),
-      listen<ScanProgress>("snapshelf://scan-progress", (e) => {
+      listen<ScanProgress>("iligpit://scan-progress", (e) => {
         setScanProgress(e.payload);
       }),
     ];
@@ -193,7 +193,7 @@ export default function PopoverApp() {
               <BrandMark className="popover-mark" />
             </div>
             <div>
-              <h1>Snappy</h1>
+              <h1>Iggy</h1>
               <p className="popover-status">
                 <span className={`status-dot ${dotClass}`} aria-hidden="true" />
                 <span>{stateLine}</span>
@@ -336,7 +336,7 @@ export default function PopoverApp() {
               className="option-action-row"
               onClick={() => void invoke("undock_mascot").catch(() => {})}
             >
-              <span>Bring Snappy out</span>
+              <span>Bring Iggy out</span>
               <span className="option-action-hint">Full 3D</span>
             </button>
           )}
@@ -346,7 +346,7 @@ export default function PopoverApp() {
           {recent.length === 0 ? (
             <div className="popover-drop-hint">
               <IconFolder />
-              <span>Drop up to 10 files onto Snappy, or tap Scan</span>
+              <span>Drop up to 10 files onto Iggy, or tap Scan</span>
             </div>
           ) : (
             <div className="popover-list">
@@ -391,7 +391,7 @@ export default function PopoverApp() {
             className="btn btn-primary popover-primary-cta"
             onClick={() => openFullApp()}
           >
-            Open SnapShelf
+            Open I-Ligpit
           </button>
           <div className="popover-sublinks">
             <button

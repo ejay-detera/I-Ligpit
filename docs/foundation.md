@@ -1,4 +1,4 @@
-# Foundation: SnapShelf
+# Foundation: I-Ligpit
 
 **Lifecycle:** `Build` (Phase 0 scaffold) · **Owner:** ejay-detera · **Updated:** 2026-12-23
 
@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-SnapShelf is a lightweight Windows background desktop app that watches a student's Downloads and Screenshots folders. Whenever a file finishes saving or a screenshot appears, SnapShelf reads the filename, PDF text, or on-device screenshot text (OCR) and moves it into the right subject folder (e.g., `IT-301`, `Math`, `Receipts`) while flagging duplicates—all 100% on the device with a `Not sure/` safety net and 1-click Undo.
+I-Ligpit is a lightweight Windows background desktop app (with companion mascot **Iggy**) that watches a student's Downloads and Screenshots folders. Whenever a file finishes saving or a screenshot appears, I-Ligpit reads the filename, PDF text, or on-device screenshot text (OCR) and moves it into the right subject folder (e.g., `IT-301`, `Math`, `Receipts`) while flagging duplicates—all 100% on the device with a `Not sure/` safety net and 1-click Undo.
 
 - **Primary users:** College students and young professionals who live out of their laptops and hate manual file management.
 - **System context:** Local-first Windows desktop utility (no backend, no accounts).

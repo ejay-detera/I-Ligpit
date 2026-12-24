@@ -1,4 +1,4 @@
-# Git Workflow & CI/CD: SnapShelf
+# Git Workflow & CI/CD: I-Ligpit
 
 **Updated:** 2026-12-23 · **Integration branch:** `staging` · **Release branch:** `main` · **Source of truth:** [`foundation.md`](foundation.md)
 

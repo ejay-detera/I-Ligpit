@@ -421,7 +421,7 @@ where
     };
     let dest_root_canon = clean_path(
         fs::canonicalize(&config.destination_root)
-            .map_err(|e| AppError::io("canonicalize SnapShelf root", e))?,
+            .map_err(|e| AppError::io("canonicalize I-Ligpit root", e))?,
     );
     if src_canon.starts_with(&dest_root_canon) {
         return Ok(None);
