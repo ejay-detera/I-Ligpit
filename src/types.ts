@@ -39,6 +39,7 @@ export interface MascotUiState {
   peek_edge: PeekEdge;
   peek_expanded: boolean;
   hidden_for_fullscreen: boolean;
+  hidden_for_main_window?: boolean;
   sound_enabled: boolean;
   reduced_motion: boolean;
   paused: boolean;

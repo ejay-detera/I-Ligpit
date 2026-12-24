@@ -99,7 +99,141 @@ function parseCsv(raw: string): string[] {
     .filter(Boolean);
 }
 
-const PAGE_SIZE = 50;
+const ACTIVITY_PAGE_SIZE = 6;
+const REVIEW_PAGE_SIZE = 4;
+const DUP_PAGE_SIZE = 4;
+
+interface PageSlice<T> {
+  items: T[];
+  page: number;
+  totalPages: number;
+  start: number;
+  end: number;
+  total: number;
+}
+
+function paginate<T>(items: T[], rawPage: number, pageSize: number): PageSlice<T> {
+  const total = items.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(Math.max(1, rawPage), totalPages);
+  const offset = (page - 1) * pageSize;
+  return {
+    items: items.slice(offset, offset + pageSize),
+    page,
+    totalPages,
+    start: total === 0 ? 0 : offset + 1,
+    end: Math.min(total, offset + pageSize),
+    total,
+  };
+}
+
+function buildPageNumbers(current: number, totalPages: number): (number | "ellipsis")[] {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  const pages: (number | "ellipsis")[] = [1];
+  const left = Math.max(2, current - 1);
+  const right = Math.min(totalPages - 1, current + 1);
+  if (left > 2) pages.push("ellipsis");
+  for (let p = left; p <= right; p++) pages.push(p);
+  if (right < totalPages - 1) pages.push("ellipsis");
+  pages.push(totalPages);
+  return pages;
+}
+
+function PaginationBar({
+  page,
+  totalPages,
+  start,
+  end,
+  total,
+  onPageChange,
+}: {
+  page: number;
+  totalPages: number;
+  start: number;
+  end: number;
+  total: number;
+  onPageChange: (next: number) => void;
+}) {
+  const [jumpInput, setJumpInput] = useState("");
+  if (totalPages <= 1) return null;
+  const nums = buildPageNumbers(page, totalPages);
+
+  function handleJump(e: React.FormEvent) {
+    e.preventDefault();
+    const parsed = Number.parseInt(jumpInput.trim(), 10);
+    if (Number.isNaN(parsed)) return;
+    const target = Math.min(Math.max(1, parsed), totalPages);
+    setJumpInput("");
+    onPageChange(target);
+  }
+
+  return (
+    <nav className="pagination-bar" aria-label="Pagination">
+      <span className="pagination-summary">
+        Showing {start}–{end} of {total}
+      </span>
+      <div className="pagination-right">
+        <div className="pagination-controls">
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={page <= 1}
+            onClick={() => onPageChange(page - 1)}
+          >
+            Previous
+          </button>
+          {nums.map((item, idx) =>
+            item === "ellipsis" ? (
+              <span key={`e-${idx}`} className="pagination-ellipsis" aria-hidden="true">
+                …
+              </span>
+            ) : (
+              <button
+                key={item}
+                type="button"
+                className={`btn btn-sm pagination-num ${item === page ? "btn-primary" : "btn-quiet"}`}
+                aria-current={item === page ? "page" : undefined}
+                onClick={() => onPageChange(item)}
+              >
+                {item}
+              </button>
+            ),
+          )}
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={page >= totalPages}
+            onClick={() => onPageChange(page + 1)}
+          >
+            Next
+          </button>
+        </div>
+        <form className="pagination-jump" noValidate onSubmit={handleJump}>
+          <label className="pagination-summary" htmlFor={`page-jump-${total}-${page}`}>
+            Go to
+          </label>
+          <input
+            id={`page-jump-${total}-${page}`}
+            type="number"
+            min={1}
+            max={totalPages}
+            inputMode="numeric"
+            className="input pagination-jump-input"
+            placeholder={String(page)}
+            aria-label={`Jump to page (1 to ${totalPages})`}
+            value={jumpInput}
+            onChange={(e) => setJumpInput(e.target.value)}
+          />
+          <button type="submit" className="btn btn-sm" disabled={!jumpInput.trim()}>
+            Go
+          </button>
+        </form>
+      </div>
+    </nav>
+  );
+}
 
 function formatScanSummary(p: ScanProgress): string {
   const parts: string[] = [];
@@ -132,9 +266,9 @@ export default function App() {
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [postRuleRescanPrompt, setPostRuleRescanPrompt] = useState(false);
 
-  const [activityLimit, setActivityLimit] = useState(PAGE_SIZE);
-  const [reviewLimit, setReviewLimit] = useState(PAGE_SIZE);
-  const [dupLimit, setDupLimit] = useState(PAGE_SIZE);
+  const [activityPage, setActivityPage] = useState(1);
+  const [reviewPage, setReviewPage] = useState(1);
+  const [dupPage, setDupPage] = useState(1);
 
   const [newFolderName, setNewFolderName] = useState("");
   const [folderError, setFolderError] = useState<string | null>(null);
@@ -159,10 +293,21 @@ export default function App() {
   const [watchedError, setWatchedError] = useState<string | null>(null);
   const [destError, setDestError] = useState<string | null>(null);
 
+  const mainRef = useRef<HTMLElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const snapshotRef = useRef<AppSnapshot | null>(null);
   useEffect(() => {
     snapshotRef.current = snapshot;
   }, [snapshot]);
+
+  useEffect(() => {
+    if (mainRef.current) {
+      mainRef.current.scrollTop = 0;
+    }
+    if (listRef.current) {
+      listRef.current.scrollTop = 0;
+    }
+  }, [view]);
 
   const loadState = useCallback(async () => {
     setLoading(true);
@@ -268,9 +413,8 @@ export default function App() {
 
   useEffect(() => {
     if (!snapshot || view !== "review") return;
-    const pending = snapshot.history
-      .filter((e) => e.status === "needs_review" && !e.undone)
-      .slice(0, reviewLimit);
+    const allPending = snapshot.history.filter((e) => e.status === "needs_review" && !e.undone);
+    const pending = paginate(allPending, reviewPage, REVIEW_PAGE_SIZE).items;
     for (const entry of pending) {
       if (assignLearnKeyword[entry.id] !== undefined) continue;
       void invoke<string | null>("suggest_keyword", { fileName: entry.file_name })
@@ -281,7 +425,7 @@ export default function App() {
         })
         .catch(() => {});
     }
-  }, [snapshot, view, reviewLimit, assignLearnKeyword]);
+  }, [snapshot, view, reviewPage, assignLearnKeyword]);
 
   async function runCommand(id: string, fn: () => Promise<AppSnapshot>) {
     setBusyId(id);
@@ -555,6 +699,21 @@ export default function App() {
   const history = snapshot?.history ?? [];
   const reviewEntries = history.filter((e) => e.status === "needs_review" && !e.undone);
   const duplicateEntries = history.filter((e) => e.status === "duplicate" && !e.undone);
+  const activitySlice = paginate(history, activityPage, ACTIVITY_PAGE_SIZE);
+  const reviewSlice = paginate(reviewEntries, reviewPage, REVIEW_PAGE_SIZE);
+  const dupSlice = paginate(duplicateEntries, dupPage, DUP_PAGE_SIZE);
+  const isReviewRescan = view === "review" && reviewEntries.length > 0;
+  const isPagedView = view === "activity" || view === "review" || view === "duplicates";
+
+  function goToPage(setter: (p: number) => void, next: number) {
+    setter(next);
+    if (mainRef.current) {
+      mainRef.current.scrollTop = 0;
+    }
+    if (listRef.current) {
+      listRef.current.scrollTop = 0;
+    }
+  }
 
   const headings: Record<View, { title: string; sub: string }> = {
     activity: {
@@ -717,34 +876,29 @@ export default function App() {
         </div>
       </aside>
 
-      <main className="main">
+      <main ref={mainRef} className={`main ${isPagedView ? "main-paged" : ""}`}>
         <header className="header">
           <div>
             <h1>{headings[view].title}</h1>
             <p className="header-sub">{headings[view].sub}</p>
           </div>
-          <div className="row-actions">
-            {view === "review" && reviewEntries.length > 0 && (
-              <button
-                type="button"
-                className="btn"
-                disabled={!snapshot || snapshot.config.paused || isScanning}
-                onClick={() => void handleRescanNotSure()}
-              >
-                <IconRefresh />
-                <span>Re-scan Not sure</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!snapshot || snapshot.config.paused || isScanning}
-              onClick={() => void handleScanNow()}
-            >
-              <IconRefresh />
-              <span>{isScanning ? "Scanning..." : "Scan now"}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!snapshot || snapshot.config.paused || isScanning}
+            onClick={() => void (isReviewRescan ? handleRescanNotSure() : handleScanNow())}
+          >
+            <IconRefresh />
+            <span>
+              {isScanning
+                ? isReviewRescan || scanProgress?.kind === "not_sure"
+                  ? "Re-scanning..."
+                  : "Scanning..."
+                : isReviewRescan
+                  ? "Re-scan"
+                  : "Scan now"}
+            </span>
+          </button>
         </header>
 
         {scanProgress?.active && (
@@ -838,7 +992,7 @@ export default function App() {
                 onClick={() => void handleRescanNotSure()}
               >
                 <IconRefresh />
-                <span>Re-scan Not sure</span>
+                <span>Re-scan</span>
               </button>
               <button
                 type="button"
@@ -965,7 +1119,7 @@ export default function App() {
         )}
 
         {!loading && !loadError && snapshot && view === "activity" && (
-          <section className="panel" aria-label="Activity history">
+          <section className="panel panel-paged" aria-label="Activity history">
             {history.length === 0 ? (
               <div className="empty-state">
                 <IconFolder />
@@ -976,8 +1130,9 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <div className="row-list">
-                {history.slice(0, activityLimit).map((entry) => {
+              <>
+                <div ref={listRef} className="row-list">
+                  {activitySlice.items.map((entry) => {
                   const canUndo = !entry.undone && !entry.from_disk && entry.status !== "dry_run";
                   return (
                     <div key={entry.id} className="row">
@@ -1032,25 +1187,22 @@ export default function App() {
                     </div>
                   );
                 })}
-                {history.length > activityLimit && (
-                  <div className="pagination-bar">
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setActivityLimit((n) => n + PAGE_SIZE)}
-                    >
-                      Show {Math.min(PAGE_SIZE, history.length - activityLimit)} more (
-                      {history.length - activityLimit} remaining)
-                    </button>
-                  </div>
-                )}
-              </div>
+                </div>
+                <PaginationBar
+                  page={activitySlice.page}
+                  totalPages={activitySlice.totalPages}
+                  start={activitySlice.start}
+                  end={activitySlice.end}
+                  total={activitySlice.total}
+                  onPageChange={(next) => goToPage(setActivityPage, next)}
+                />
+              </>
             )}
           </section>
         )}
 
         {!loading && !loadError && snapshot && view === "review" && (
-          <section className="panel" aria-label="Items needing review">
+          <section className="panel panel-paged" aria-label="Items needing review">
             {reviewEntries.length === 0 ? (
               <div className="empty-state">
                 <IconCheck />
@@ -1062,8 +1214,9 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <div className="row-list">
-                {reviewEntries.slice(0, reviewLimit).map((entry) => (
+              <>
+                <div ref={listRef} className="row-list">
+                  {reviewSlice.items.map((entry) => (
                   <div key={entry.id} className="row">
                     <div className="row-main">
                       <div className="row-title-line">
@@ -1180,25 +1333,22 @@ export default function App() {
                     </div>
                   </div>
                 ))}
-                {reviewEntries.length > reviewLimit && (
-                  <div className="pagination-bar">
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setReviewLimit((n) => n + PAGE_SIZE)}
-                    >
-                      Show {Math.min(PAGE_SIZE, reviewEntries.length - reviewLimit)} more (
-                      {reviewEntries.length - reviewLimit} remaining)
-                    </button>
-                  </div>
-                )}
-              </div>
+                </div>
+                <PaginationBar
+                  page={reviewSlice.page}
+                  totalPages={reviewSlice.totalPages}
+                  start={reviewSlice.start}
+                  end={reviewSlice.end}
+                  total={reviewSlice.total}
+                  onPageChange={(next) => goToPage(setReviewPage, next)}
+                />
+              </>
             )}
           </section>
         )}
 
         {!loading && !loadError && snapshot && view === "duplicates" && (
-          <section className="panel" aria-label="Flagged duplicates">
+          <section className="panel panel-paged" aria-label="Flagged duplicates">
             {duplicateEntries.length === 0 ? (
               <div className="empty-state">
                 <IconCopy />
@@ -1209,8 +1359,9 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <div className="row-list">
-                {duplicateEntries.slice(0, dupLimit).map((entry) => (
+              <>
+                <div ref={listRef} className="row-list">
+                  {dupSlice.items.map((entry) => (
                   <div key={entry.id} className="row">
                     <div className="row-main">
                       <div className="row-title-line">
@@ -1339,19 +1490,16 @@ export default function App() {
                     </div>
                   </div>
                 ))}
-                {duplicateEntries.length > dupLimit && (
-                  <div className="pagination-bar">
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setDupLimit((n) => n + PAGE_SIZE)}
-                    >
-                      Show {Math.min(PAGE_SIZE, duplicateEntries.length - dupLimit)} more (
-                      {duplicateEntries.length - dupLimit} remaining)
-                    </button>
-                  </div>
-                )}
-              </div>
+                </div>
+                <PaginationBar
+                  page={dupSlice.page}
+                  totalPages={dupSlice.totalPages}
+                  start={dupSlice.start}
+                  end={dupSlice.end}
+                  total={dupSlice.total}
+                  onPageChange={(next) => goToPage(setDupPage, next)}
+                />
+              </>
             )}
           </section>
         )}

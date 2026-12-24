@@ -17,6 +17,7 @@ const DEFAULT_MASCOT_STATE: MascotUiState = {
   peek_edge: "none",
   peek_expanded: false,
   hidden_for_fullscreen: false,
+  hidden_for_main_window: false,
   sound_enabled: false,
   reduced_motion: false,
   paused: false,
@@ -253,7 +254,10 @@ export default function MascotApp() {
     }
   };
 
-  const isHidden = !uiState.enabled || uiState.hidden_for_fullscreen;
+  const isHidden =
+    !uiState.enabled ||
+    uiState.hidden_for_fullscreen ||
+    Boolean(uiState.hidden_for_main_window);
 
   if (isSideTab) {
     const side = uiState.peek_edge === "left" ? "left" : "right";
