@@ -56,6 +56,7 @@ pub struct MascotUiState {
     pub paused: bool,
     pub dry_run: bool,
     pub pending_review_count: usize,
+    pub patrol_dir: i32,
 }
 
 struct TrayControls {
@@ -131,6 +132,7 @@ impl CoreState {
             paused: self.config.paused,
             dry_run: self.config.dry_run,
             pending_review_count: self.history.pending_review_count(),
+            patrol_dir: self.mascot_rt.patrol_dir,
         }
     }
 
@@ -1013,7 +1015,7 @@ fn spawn_mascot_supervisor(app: AppHandle) {
     thread::spawn(move || {
         let mut tick: u64 = 0;
         loop {
-            thread::sleep(Duration::from_millis(160));
+            thread::sleep(Duration::from_millis(50));
             tick = tick.wrapping_add(1);
 
             let areas = logical_work_areas(&app);
@@ -1025,14 +1027,18 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                     continue;
                 };
                 if guard.mascot_rt.settle_pending
-                    && now_unix_ms().saturating_sub(guard.mascot_rt.last_user_move_ms) >= 220
+                    && now_unix_ms().saturating_sub(guard.mascot_rt.last_user_move_ms) >= 240
                 {
                     guard.mascot_rt.settle_pending = false;
                     let raw_x = guard.mascot_rt.pos_x;
                     let raw_y = guard.mascot_rt.pos_y;
                     let (idx, (cx, cy)) =
                         clamp_to_work_areas(raw_x, raw_y, MASCOT_WIDTH, MASCOT_HEIGHT, &areas);
-                    let edge = detect_outer_peek_edge(cx, cy, MASCOT_WIDTH, MASCOT_HEIGHT, idx, &areas);
+                    let edge = if guard.config.mascot.mode == MascotMode::Patrol {
+                        PeekEdge::None
+                    } else {
+                        detect_outer_peek_edge(cx, cy, MASCOT_WIDTH, MASCOT_HEIGHT, idx, &areas)
+                    };
                     guard.config.mascot.peek_edge = edge;
                     guard.config.mascot.position = Some(MascotPosition { x: cx, y: cy });
                     if let Err(err) = guard.persist_config() {
@@ -1048,8 +1054,8 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                 continue;
             }
 
-            // 2. Fullscreen courtesy check (~1.4s)
-            if tick.is_multiple_of(9) {
+            // 2. Fullscreen courtesy check (~1.5s)
+            if tick.is_multiple_of(30) {
                 let check_fs = {
                     let managed = app.state::<ManagedState>();
                     managed
@@ -1116,22 +1122,34 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                         let (_, floor_y) = default_corner_position(wa, MASCOT_WIDTH, MASCOT_HEIGHT);
                         let (next_x, next_dir) =
                             patrol_next_x(cx, guard.mascot_rt.patrol_dir, MASCOT_WIDTH, wa);
-                        if next_dir != guard.mascot_rt.patrol_dir {
-                            guard.mascot_rt.patrol_pause_ticks = 22;
+                        let dir_changed = next_dir != guard.mascot_rt.patrol_dir;
+                        if dir_changed {
+                            guard.mascot_rt.patrol_pause_ticks = 48;
                         }
                         guard.mascot_rt.patrol_dir = next_dir;
                         guard.config.mascot.position = Some(MascotPosition {
                             x: next_x,
                             y: floor_y,
                         });
-                        Some((next_x, floor_y))
+                        Some((
+                            next_x,
+                            floor_y,
+                            if dir_changed {
+                                Some(guard.mascot_ui_state())
+                            } else {
+                                None
+                            },
+                        ))
                     } else {
                         None
                     }
                 }
             };
-            if let Some((nx, ny)) = patrol_step {
+            if let Some((nx, ny, maybe_ui)) = patrol_step {
                 apply_mascot_position(&app, nx, ny);
+                if let Some(ui) = maybe_ui {
+                    let _ = app.emit("snapshelf://mascot-state", &ui);
+                }
             }
         }
     });
@@ -1222,6 +1240,9 @@ pub fn run() {
                 AppConfig::with_defaults(default_watched, default_dest)
             })?;
             let show_main_on_boot = !config.first_run_completed;
+            if config.mascot.mode == MascotMode::Patrol {
+                config.mascot.peek_edge = PeekEdge::None;
+            }
             if show_main_on_boot {
                 config.first_run_completed = true;
                 write_json_atomic(&config_path, &config)?;

@@ -35,6 +35,7 @@ export interface MascotUiState {
   paused: boolean;
   dry_run: boolean;
   pending_review_count: number;
+  patrol_dir: number;
 }
 
 export interface DropBatchSummary {

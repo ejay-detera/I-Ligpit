@@ -24,8 +24,8 @@ pub struct SubjectRule {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MascotMode {
-    #[default]
     Stand,
+    #[default]
     Patrol,
 }
 
@@ -71,7 +71,7 @@ impl Default for MascotConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            mode: MascotMode::Stand,
+            mode: MascotMode::Patrol,
             peek_edge: PeekEdge::None,
             position: None,
             auto_hide_fullscreen: true,
@@ -436,7 +436,7 @@ mod tests {
         }"#;
         let cfg: AppConfig = serde_json::from_str(raw).unwrap();
         assert!(cfg.mascot.enabled);
-        assert_eq!(cfg.mascot.mode, MascotMode::Stand);
+        assert_eq!(cfg.mascot.mode, MascotMode::Patrol);
         assert_eq!(cfg.mascot.peek_edge, PeekEdge::None);
         assert!(cfg.mascot.auto_hide_fullscreen);
         assert!(!cfg.mascot.sound_enabled);

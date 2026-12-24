@@ -4,6 +4,7 @@ import { createSnappyRig, SnappyPose } from "./snappyModel";
 
 interface SnappyCanvas3DProps {
   pose: SnappyPose;
+  patrolDir: number;
   reducedMotion: boolean;
   hidden: boolean;
   onWebglFallback: () => void;
@@ -11,17 +12,23 @@ interface SnappyCanvas3DProps {
 
 export function SnappyCanvas3D({
   pose,
+  patrolDir,
   reducedMotion,
   hidden,
   onWebglFallback,
 }: SnappyCanvas3DProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const poseRef = useRef<SnappyPose>(pose);
+  const patrolDirRef = useRef<number>(patrolDir);
   const stateStartRef = useRef<number>(performance.now());
   const gazeRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const hiddenRef = useRef(hidden);
   const reducedRef = useRef(reducedMotion);
   const fallbackRef = useRef(onWebglFallback);
+
+  useEffect(() => {
+    patrolDirRef.current = patrolDir;
+  }, [patrolDir]);
 
   useEffect(() => {
     if (poseRef.current !== pose) {
@@ -63,7 +70,7 @@ export function SnappyCanvas3D({
     canvas.setAttribute("aria-hidden", "true");
     renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(host.clientWidth || 124, host.clientHeight || 144, false);
+    renderer.setSize(host.clientWidth || 144, host.clientHeight || 152, false);
     host.appendChild(canvas);
 
     const handleContextLost = (e: Event) => {
@@ -75,11 +82,11 @@ export function SnappyCanvas3D({
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(
       34,
-      (host.clientWidth || 124) / (host.clientHeight || 144),
+      (host.clientWidth || 144) / (host.clientHeight || 152),
       0.1,
       20,
     );
-    camera.position.set(0, 0.08, 4.95);
+    camera.position.set(0, 0.06, 5.45);
 
     const ambient = new THREE.AmbientLight(0xffffff, 1.35);
     const key = new THREE.DirectionalLight(0xfffaf2, 1.45);
@@ -113,7 +120,14 @@ export function SnappyCanvas3D({
     const drawFrame = (nowMs: number) => {
       const elapsed = (nowMs - startMs) / 1000;
       const stateAge = (nowMs - stateStartRef.current) / 1000;
-      rig.update(elapsed, poseRef.current, gazeRef.current.x, gazeRef.current.y, stateAge);
+      rig.update(
+        elapsed,
+        poseRef.current,
+        gazeRef.current.x,
+        gazeRef.current.y,
+        stateAge,
+        patrolDirRef.current,
+      );
       renderer.render(scene, camera);
       lastDrawMs = nowMs;
     };

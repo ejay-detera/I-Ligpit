@@ -64,7 +64,14 @@ function addOutline(
 
 export interface SnappyRig {
   root: THREE.Group;
-  update: (elapsed: number, pose: SnappyPose, gazeX: number, gazeY: number, stateAge: number) => void;
+  update: (
+    elapsed: number,
+    pose: SnappyPose,
+    gazeX: number,
+    gazeY: number,
+    stateAge: number,
+    patrolDir: number,
+  ) => void;
   dispose: () => void;
 }
 
@@ -340,7 +347,14 @@ export function createSnappyRig(): SnappyRig {
 
   let nextBlinkAt = 3.2;
 
-  function update(elapsed: number, pose: SnappyPose, gazeX: number, gazeY: number, stateAge: number) {
+  function update(
+    elapsed: number,
+    pose: SnappyPose,
+    gazeX: number,
+    gazeY: number,
+    stateAge: number,
+    patrolDir: number,
+  ) {
     let breath = Math.sin((elapsed * Math.PI * 2) / 3.2) * 0.025;
     let bodyY = -0.05 + breath * 1.1;
     let bodyRotZ = 0;
@@ -373,14 +387,14 @@ export function createSnappyRig(): SnappyRig {
 
     switch (pose) {
       case "patrol": {
-        const stride = elapsed * 8.5;
-        bodyY = -0.05 + Math.abs(Math.sin(stride)) * 0.09;
-        bodyRotZ = Math.sin(stride) * 0.08;
-        leftLegX = Math.sin(stride) * 0.55;
-        rightLegX = -Math.sin(stride) * 0.55;
-        leftArmZ = -0.15 + Math.sin(stride) * 0.28;
-        rightArmZ = 0.15 + Math.sin(stride) * 0.28;
-        tabsRotZ = -Math.sin(stride - 0.45) * 0.12;
+        const stride = elapsed * 9.5;
+        bodyY = -0.05 + Math.abs(Math.sin(stride)) * 0.12;
+        bodyRotZ = Math.sin(stride) * 0.095;
+        leftLegX = Math.sin(stride) * 0.65;
+        rightLegX = -Math.sin(stride) * 0.65;
+        leftArmZ = -0.18 + Math.sin(stride) * 0.34;
+        rightArmZ = 0.18 + Math.sin(stride) * 0.34;
+        tabsRotZ = -Math.sin(stride - 0.45) * 0.14;
         break;
       }
       case "drop_ready": {
@@ -452,9 +466,10 @@ export function createSnappyRig(): SnappyRig {
       rightLegPivot.position.y = -0.88;
     }
 
+    const turnYaw = pose === "patrol" ? (patrolDir >= 0 ? 0.24 : -0.24) : 0;
     bodyPivot.position.y = bodyY;
     bodyPivot.scale.set(scaleX, scaleY, 1);
-    bodyPivot.rotation.set(bodyRotX, gazeX * 0.22, bodyRotZ);
+    bodyPivot.rotation.set(bodyRotX, gazeX * 0.22 + turnYaw, bodyRotZ);
 
     tabsPivot.position.y = 0.9 + tabsLagY;
     tabsPivot.rotation.z = tabsRotZ;

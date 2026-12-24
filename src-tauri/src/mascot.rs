@@ -1,14 +1,14 @@
 use crate::config::PeekEdge;
 
-pub const MASCOT_WIDTH: i32 = 124;
-pub const MASCOT_HEIGHT: i32 = 144;
+pub const MASCOT_WIDTH: i32 = 144;
+pub const MASCOT_HEIGHT: i32 = 152;
 pub const POPOVER_WIDTH: i32 = 336;
 pub const POPOVER_HEIGHT: i32 = 396;
-pub const EDGE_SNAP_PX: i32 = 24;
+pub const EDGE_SNAP_PX: i32 = 6;
 pub const PEEK_VISIBLE_PX: i32 = 34;
-pub const CORNER_MARGIN_PX: i32 = 16;
+pub const CORNER_MARGIN_PX: i32 = 40;
 pub const POPOVER_GAP_PX: i32 = 10;
-pub const PATROL_STEP_PX: i32 = 3;
+pub const PATROL_STEP_PX: i32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkRect {
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn default_corner_sits_above_bottom_taskbar_with_margin() {
         let pos = default_corner_position(single_hd(), MASCOT_WIDTH, MASCOT_HEIGHT);
-        assert_eq!(pos, (1920 - 124 - 16, 1032 - 144 - 16));
+        assert_eq!(pos, (1920 - MASCOT_WIDTH - CORNER_MARGIN_PX, 1032 - MASCOT_HEIGHT - CORNER_MARGIN_PX));
     }
 
     #[test]
@@ -284,12 +284,16 @@ mod tests {
             PeekEdge::None
         );
         assert_eq!(
-            detect_outer_peek_edge(6, 300, MASCOT_WIDTH, MASCOT_HEIGHT, 0, &areas),
+            detect_outer_peek_edge(4, 300, MASCOT_WIDTH, MASCOT_HEIGHT, 0, &areas),
             PeekEdge::Left
         );
         assert_eq!(
             detect_outer_peek_edge(3840 - MASCOT_WIDTH - 4, 300, MASCOT_WIDTH, MASCOT_HEIGHT, 1, &areas),
             PeekEdge::Right
+        );
+        assert_eq!(
+            detect_outer_peek_edge(20, 300, MASCOT_WIDTH, MASCOT_HEIGHT, 0, &areas),
+            PeekEdge::None
         );
     }
 

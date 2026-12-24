@@ -13,7 +13,7 @@ const DRAG_THRESHOLD_PX = 6;
 
 const DEFAULT_MASCOT_STATE: MascotUiState = {
   enabled: true,
-  mode: "stand",
+  mode: "patrol",
   peek_edge: "none",
   peek_expanded: false,
   hidden_for_fullscreen: false,
@@ -22,6 +22,7 @@ const DEFAULT_MASCOT_STATE: MascotUiState = {
   paused: false,
   dry_run: true,
   pending_review_count: 0,
+  patrol_dir: -1,
 };
 
 export default function MascotApp() {
@@ -202,6 +203,7 @@ export default function MascotApp() {
       ) : (
         <SnappyCanvas3D
           pose={pose}
+          patrolDir={uiState.patrol_dir}
           reducedMotion={effectiveReducedMotion}
           hidden={isHidden}
           onWebglFallback={() => setUseSvgFallback(true)}
