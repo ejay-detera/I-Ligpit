@@ -125,6 +125,7 @@ export default function App() {
   const [ruleFormOpen, setRuleFormOpen] = useState(false);
   const [ruleError, setRuleError] = useState<string | null>(null);
   const [watchedError, setWatchedError] = useState<string | null>(null);
+  const [destError, setDestError] = useState<string | null>(null);
 
   const snapshotRef = useRef<AppSnapshot | null>(null);
   useEffect(() => {
@@ -338,6 +339,26 @@ export default function App() {
       });
     } catch (err) {
       setAssignError((prev) => ({ ...prev, [entry.id]: formatIpcError(err) }));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleChangeDestinationRoot() {
+    setDestError(null);
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Choose where SnapShelf saves sorted files",
+      });
+      if (!picked || typeof picked !== "string") return;
+      setBusyId("change-dest");
+      const snap = await invoke<AppSnapshot>("set_destination_root", { path: picked });
+      setSnapshot(snap);
+      setInfoNotice(`Sorted library updated to ${snap.config.destination_root}`);
+    } catch (err) {
+      setDestError(formatIpcError(err));
     } finally {
       setBusyId(null);
     }
@@ -1215,6 +1236,51 @@ export default function App() {
           <div className="section-stack">
             <section>
               <div className="section-header">
+                <h2>Sorted library folder</h2>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busyId === "change-dest"}
+                  onClick={() => void handleChangeDestinationRoot()}
+                >
+                  <IconFolder />
+                  <span>Change folder</span>
+                </button>
+              </div>
+              <div className="panel">
+                <div className="row">
+                  <div className="row-main">
+                    <span className="mono-path">{snapshot.config.destination_root}</span>
+                    <span className="field-hint">
+                      Subject folders, Not sure/, and _Duplicates/ live inside this folder.
+                      Existing moved files stay where they are until moved manually.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      void invoke("open_destination_root").catch((err) =>
+                        setDestError(formatIpcError(err)),
+                      )
+                    }
+                  >
+                    <IconFolder />
+                    <span>Open</span>
+                  </button>
+                </div>
+                {destError && (
+                  <div style={{ padding: "0 18px 14px" }}>
+                    <p className="inline-error" role="alert">
+                      {destError}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <section>
+              <div className="section-header">
                 <h2>Watched folders</h2>
                 <button
                   type="button"
@@ -1261,9 +1327,6 @@ export default function App() {
                   </div>
                 )}
               </div>
-              <p className="field-hint" style={{ marginTop: 8 }}>
-                Organized files go to <span className="mono-path">{snapshot.config.destination_root}</span>
-              </p>
             </section>
 
             <section>

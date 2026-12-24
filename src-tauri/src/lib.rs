@@ -1034,6 +1034,22 @@ fn assign_not_sure_file(
 }
 
 #[tauri::command]
+fn set_destination_root(
+    path: String,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    let (snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        guard.config.set_destination_root(std::path::Path::new(&path))?;
+        guard.persist_config()?;
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[tauri::command]
 fn add_watched_dir(
     path: String,
     app: AppHandle,
@@ -1868,6 +1884,7 @@ pub fn run() {
             create_subject_folder,
             undo_move,
             assign_not_sure_file,
+            set_destination_root,
             add_watched_dir,
             remove_watched_dir,
             preview_rule_match,
