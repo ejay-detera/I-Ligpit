@@ -194,7 +194,7 @@ impl AppConfig {
 
     pub fn ensure_system_dirs(&self) -> AppResult<()> {
         fs::create_dir_all(&self.destination_root)
-            .map_err(|e| AppError::io("create SnapShelf root", e))?;
+            .map_err(|e| AppError::io("create I-Ligpit root", e))?;
         fs::create_dir_all(self.not_sure_dir())
             .map_err(|e| AppError::io("create Not sure folder", e))?;
         fs::create_dir_all(self.duplicates_dir())
@@ -257,7 +257,7 @@ impl AppConfig {
         }
         if canon.join(".git").exists() {
             return Err(AppError::InvalidFolderName(
-                "Cannot use a git repository as the SnapShelf sorted library".to_string(),
+                "Cannot use a git repository as the I-Ligpit sorted library".to_string(),
             ));
         }
         let overlaps_watched = self.watched_dirs.iter().any(|watched| {
@@ -300,7 +300,7 @@ impl AppConfig {
             && (canon.starts_with(&dest_canon) || dest_canon.starts_with(&canon))
         {
             return Err(AppError::InvalidFolderName(
-                "Cannot watch the SnapShelf destination folder or a folder containing it".to_string(),
+                "Cannot watch the I-Ligpit destination folder or a folder containing it".to_string(),
             ));
         }
         let already_exists = self.watched_dirs.iter().any(|existing| {
@@ -384,13 +384,13 @@ impl AppConfig {
         let clean = validate_folder_name(name)?;
         if clean.eq_ignore_ascii_case(NOT_SURE_DIR) || clean.eq_ignore_ascii_case(DUPLICATES_DIR) {
             return Err(AppError::InvalidFolderName(format!(
-                "'{clean}' is reserved by SnapShelf"
+                "'{clean}' is reserved by I-Ligpit"
             )));
         }
         self.ensure_system_dirs()?;
         let target = self.destination_root.join(&clean);
         let root_canon = fs::canonicalize(&self.destination_root)
-            .map_err(|e| AppError::io("canonicalize SnapShelf root", e))?;
+            .map_err(|e| AppError::io("canonicalize I-Ligpit root", e))?;
         let candidate_parent = target
             .parent()
             .ok_or_else(|| AppError::path_escape(&target))?;
@@ -409,9 +409,9 @@ impl AppConfig {
         }
         let mut names = Vec::new();
         for entry in fs::read_dir(&self.destination_root)
-            .map_err(|e| AppError::io("read SnapShelf root", e))?
+            .map_err(|e| AppError::io("read I-Ligpit root", e))?
         {
-            let entry = entry.map_err(|e| AppError::io("read SnapShelf folder entry", e))?;
+            let entry = entry.map_err(|e| AppError::io("read I-Ligpit folder entry", e))?;
             if !entry
                 .file_type()
                 .map_err(|e| AppError::io("inspect folder type", e))?

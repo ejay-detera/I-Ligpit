@@ -136,19 +136,19 @@ export default function MascotApp() {
       .catch(() => {});
 
     const listeners: Promise<() => void>[] = [
-      listen<MascotUiState>("snapshelf://mascot-state", (e) => {
+      listen<MascotUiState>("iligpit://mascot-state", (e) => {
         setUiState(e.payload);
       }),
-      listen<boolean>("snapshelf://mascot-drop-hover", (e) => {
+      listen<boolean>("iligpit://mascot-drop-hover", (e) => {
         setDropHover(e.payload);
         if (e.payload) {
           playSnappySound("drop", soundEnabledRef.current && !mutedContextRef.current);
         }
       }),
-      listen<boolean>("snapshelf://mascot-scanning", (e) => {
+      listen<boolean>("iligpit://mascot-scanning", (e) => {
         setScanning(e.payload);
       }),
-      listen<HistoryEntry>("snapshelf://activity", (e) => {
+      listen<HistoryEntry>("iligpit://activity", (e) => {
         if (e.payload.status === "moved") {
           triggerReaction("sorted", 3000);
           playSnappySound("sorted", soundEnabledRef.current && !mutedContextRef.current);
@@ -160,7 +160,7 @@ export default function MascotApp() {
           playSnappySound("review", soundEnabledRef.current && !mutedContextRef.current);
         }
       }),
-      listen<DropBatchSummary>("snapshelf://drop-batch-result", (e) => {
+      listen<DropBatchSummary>("iligpit://drop-batch-result", (e) => {
         const s = e.payload;
         if (s.moved > 0) {
           triggerReaction("sorted", 3200);
@@ -262,7 +262,7 @@ export default function MascotApp() {
         className={`face-tab face-tab-${side} ${dropHover ? "is-drop-ready" : ""}`}
         role="button"
         tabIndex={0}
-        aria-label="Snappy peeking from side edge. Click to open helper, double-click or drag inward to bring him out."
+        aria-label="Iggy peeking from side edge. Click to open helper, double-click or drag inward to bring him out."
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -285,10 +285,10 @@ export default function MascotApp() {
   }
 
   const label = dropHover
-    ? "Drop files to sort with Snappy"
+    ? "Drop files to sort with Iggy"
     : uiState.paused
-      ? "Snappy (sorting paused). Click to open helper."
-      : "Snappy. Click to open helper, drag & drop to toss, drag to left or right edge to peek, or drop up to 10 files.";
+      ? "Iggy (sorting paused). Click to open helper."
+      : "Iggy. Click to open helper, drag & drop to toss, drag to left or right edge to peek, or drop up to 10 files.";
 
   return (
     <div

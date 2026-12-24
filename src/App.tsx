@@ -182,27 +182,27 @@ export default function App() {
 
     const unlisteners: Promise<() => void>[] = [];
     unlisteners.push(
-      listen<AppSnapshot>("snapshelf://state-changed", (event) => {
+      listen<AppSnapshot>("iligpit://state-changed", (event) => {
         setSnapshot(event.payload);
       }),
     );
     unlisteners.push(
-      listen<HistoryEntry>("snapshelf://needs-review", (event) => {
+      listen<HistoryEntry>("iligpit://needs-review", (event) => {
         setReviewNotice(`Moved "${event.payload.file_name}" to Not sure.`);
       }),
     );
     unlisteners.push(
-      listen<AppErrorPayload>("snapshelf://error", (event) => {
+      listen<AppErrorPayload>("iligpit://error", (event) => {
         setBannerError(event.payload.message);
       }),
     );
     unlisteners.push(
-      listen<ScanProgress>("snapshelf://scan-progress", (event) => {
+      listen<ScanProgress>("iligpit://scan-progress", (event) => {
         setScanProgress(event.payload);
       }),
     );
     unlisteners.push(
-      listen<string>("snapshelf://navigate-view", (event) => {
+      listen<string>("iligpit://navigate-view", (event) => {
         const target = event.payload;
         if (
           target === "activity" ||
@@ -465,7 +465,7 @@ export default function App() {
       const picked = await openDialog({
         directory: true,
         multiple: false,
-        title: "Choose where SnapShelf saves sorted files",
+        title: "Choose where I-Ligpit saves sorted files",
       });
       if (!picked || typeof picked !== "string") return;
       setBusyId("change-dest");
@@ -485,7 +485,7 @@ export default function App() {
       const picked = await openDialog({
         directory: true,
         multiple: false,
-        title: "Choose a folder for SnapShelf to watch",
+        title: "Choose a folder for I-Ligpit to watch",
       });
       if (!picked || typeof picked !== "string") return;
       setBusyId("add-watched");
@@ -565,7 +565,7 @@ export default function App() {
     },
     review: {
       title: "Needs Review",
-      sub: "Files SnapShelf wasn't sure about land in Not sure. Move them into an existing or new folder.",
+      sub: "Files I-Ligpit wasn't sure about land in Not sure. Move them into an existing or new folder.",
     },
     duplicates: {
       title: "Duplicates",
@@ -577,7 +577,7 @@ export default function App() {
     },
     settings: {
       title: "Settings",
-      sub: "Manage watched folders, Snappy companion preferences, shortcuts, and Windows startup.",
+      sub: "Manage watched folders, Iggy companion preferences, shortcuts, and Windows startup.",
     },
   };
 
@@ -586,7 +586,7 @@ export default function App() {
       <aside className="sidebar" aria-label="Main navigation">
         <div className="brand">
           <BrandMark className="brand-mark" />
-          <span>SnapShelf</span>
+          <span>I-Ligpit</span>
         </div>
 
         <nav className="nav">
@@ -682,9 +682,9 @@ export default function App() {
           </div>
 
           <div className="toggle-row">
-            <label htmlFor="sb-show-snappy">Show Snappy</label>
+            <label htmlFor="sb-show-iggy">Show Iggy</label>
             <ToggleSwitch
-              id="sb-show-snappy"
+              id="sb-show-iggy"
               checked={snapshot?.config.mascot?.enabled ?? true}
               disabled={!snapshot || busyId === "mascot"}
               onChange={(checked) =>
@@ -707,7 +707,7 @@ export default function App() {
             }
           >
             <IconFolder />
-            <span>Open SnapShelf folder</span>
+            <span>Open I-Ligpit folder</span>
           </button>
 
           <div className="privacy-line">
@@ -856,7 +856,7 @@ export default function App() {
           <div className="banner banner-dry" role="status">
             <span className="banner-text">
               <IconEye />
-              <span>Dry-run preview is on. SnapShelf logs proposed moves without moving any files.</span>
+              <span>Dry-run preview is on. I-Ligpit logs proposed moves without moving any files.</span>
             </span>
             <button
               type="button"
@@ -956,7 +956,7 @@ export default function App() {
         {!loading && loadError && (
           <section className="panel empty-state" role="alert">
             <IconAlert />
-            <h2>Could not load SnapShelf state</h2>
+            <h2>Could not load I-Ligpit state</h2>
             <p>{loadError}</p>
             <button type="button" className="btn btn-primary" onClick={() => void loadState()}>
               Retry
@@ -1056,7 +1056,7 @@ export default function App() {
                 <IconCheck />
                 <h2>Nothing waiting in Not sure</h2>
                 <p>
-                  When SnapShelf reads a filename or screenshot it cannot match confidently, it
+                  When I-Ligpit reads a filename or screenshot it cannot match confidently, it
                   routes the file to {snapshot.config.destination_root}\Not sure and notifies you
                   here.
                 </p>
@@ -1417,7 +1417,7 @@ export default function App() {
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="rule-folder">Destination folder (inside SnapShelf)</label>
+                    <label htmlFor="rule-folder">Destination folder (inside I-Ligpit)</label>
                     <input
                       id="rule-folder"
                       className="input"
@@ -1549,7 +1549,7 @@ export default function App() {
 
             <section>
               <div className="section-header">
-                <h2>Folders in SnapShelf</h2>
+                <h2>Folders in I-Ligpit</h2>
               </div>
               <div className="panel">
                 <div className="folder-list">
@@ -1657,7 +1657,7 @@ export default function App() {
                   <div className="empty-state">
                     <IconFolder />
                     <h2>No watched folders</h2>
-                    <p>Add Downloads, Screenshots, or any folder you want SnapShelf to watch.</p>
+                    <p>Add Downloads, Screenshots, or any folder you want I-Ligpit to watch.</p>
                   </div>
                 ) : (
                   <div className="row-list">
@@ -1691,20 +1691,20 @@ export default function App() {
 
             <section>
               <div className="section-header">
-                <h2>Snappy companion</h2>
+                <h2>Iggy companion</h2>
               </div>
               <div className="panel">
                 <div className="row">
                   <div className="row-main">
-                    <label htmlFor="set-show-snappy" className="row-filename">
-                      Show Snappy
+                    <label htmlFor="set-show-iggy" className="row-filename">
+                      Show Iggy
                     </label>
                     <span className="field-hint">
-                      Keep 3D Snappy on your taskbar floor or tucked as a side face tab.
+                      Keep 3D Iggy on your taskbar floor or tucked as a side face tab.
                     </span>
                   </div>
                   <ToggleSwitch
-                    id="set-show-snappy"
+                    id="set-show-iggy"
                     checked={snapshot.config.mascot.enabled}
                     disabled={busyId === "mascot-enabled"}
                     onChange={(enabled) =>
@@ -1744,7 +1744,7 @@ export default function App() {
                       Auto-hide in fullscreen
                     </label>
                     <span className="field-hint">
-                      Tucks Snappy away during fullscreen videos, presentations, or games.
+                      Tucks Iggy away during fullscreen videos, presentations, or games.
                     </span>
                   </div>
                   <ToggleSwitch
@@ -1811,15 +1811,15 @@ export default function App() {
                   snapshot.config.mascot.peek_edge === "right") && (
                   <div className="row">
                     <div className="row-main">
-                      <span className="row-filename">Snappy is peeking from the side</span>
-                      <span className="field-hint">Bring full 3D Snappy back onto the taskbar floor.</span>
+                      <span className="row-filename">Iggy is peeking from the side</span>
+                      <span className="field-hint">Bring full 3D Iggy back onto the taskbar floor.</span>
                     </div>
                     <button
                       type="button"
                       className="btn"
                       onClick={() => void invoke("undock_mascot").catch((err) => setBannerError(formatIpcError(err)))}
                     >
-                      Bring Snappy out
+                      Bring Iggy out
                     </button>
                   </div>
                 )}
@@ -1837,7 +1837,7 @@ export default function App() {
                       Global shortcut ({snapshot.shortcut_label})
                     </label>
                     <span className="field-hint">
-                      Toggle Snappy&apos;s helper popover from anywhere. Press Ctrl+Z inside SnapShelf to undo the last move.
+                      Toggle Iggy&apos;s helper popover from anywhere. Press Ctrl+Z inside I-Ligpit to undo the last move.
                     </span>
                     {snapshot.shortcut_status && (
                       <p className="inline-error" role="alert" style={{ marginTop: 4 }}>
@@ -1863,7 +1863,7 @@ export default function App() {
                       Start with Windows
                     </label>
                     <span className="field-hint">
-                      Launches quietly with Snappy ready in the corner when you sign in.
+                      Launches quietly with Iggy ready in the corner when you sign in.
                     </span>
                   </div>
                   <ToggleSwitch

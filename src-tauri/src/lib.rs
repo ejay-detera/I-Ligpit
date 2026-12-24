@@ -369,8 +369,8 @@ fn logical_work_areas(app: &AppHandle) -> Vec<WorkRect> {
 }
 
 fn broadcast_state(app: &AppHandle, snap: &AppSnapshot, mascot_ui: &MascotUiState) {
-    let _ = app.emit("snapshelf://state-changed", snap);
-    let _ = app.emit("snapshelf://mascot-state", mascot_ui);
+    let _ = app.emit("iligpit://state-changed", snap);
+    let _ = app.emit("iligpit://mascot-state", mascot_ui);
 }
 
 fn apply_mascot_position(app: &AppHandle, x: i32, y: i32) {
@@ -446,7 +446,7 @@ fn sync_mascot_visibility_and_pos(app: &AppHandle) {
             let _ = window.hide();
         }
     }
-    let _ = app.emit("snapshelf://mascot-state", &ui_state);
+    let _ = app.emit("iligpit://mascot-state", &ui_state);
 }
 
 fn hide_popover_window(app: &AppHandle) {
@@ -468,7 +468,7 @@ fn show_main_window(app: &AppHandle, view: Option<&str>) {
         let _ = window.set_focus();
     }
     if let Some(target_view) = view {
-        let _ = app.emit("snapshelf://navigate-view", target_view);
+        let _ = app.emit("iligpit://navigate-view", target_view);
     }
 }
 
@@ -571,8 +571,8 @@ fn start_background_scan(app: &AppHandle, kind: &str) -> AppResult<ScanProgress>
     };
 
     let app_handle = app.clone();
-    let _ = app_handle.emit("snapshelf://scan-progress", &initial);
-    let _ = app_handle.emit("snapshelf://mascot-scanning", true);
+    let _ = app_handle.emit("iligpit://scan-progress", &initial);
+    let _ = app_handle.emit("iligpit://mascot-scanning", true);
 
     thread::spawn(move || {
         set_below_normal_thread_priority();
@@ -581,7 +581,7 @@ fn start_background_scan(app: &AppHandle, kind: &str) -> AppResult<ScanProgress>
             let managed = app_handle.state::<ManagedState>();
             let Ok(guard) = managed.0.lock() else {
                 scan_in_flight.store(false, Ordering::SeqCst);
-                let _ = app_handle.emit("snapshelf://mascot-scanning", false);
+                let _ = app_handle.emit("iligpit://mascot-scanning", false);
                 return;
             };
             (
@@ -603,7 +603,7 @@ fn start_background_scan(app: &AppHandle, kind: &str) -> AppResult<ScanProgress>
                 match watcher::list_candidate_files(dir) {
                     Ok(files) => all_files.extend(files),
                     Err(err) => {
-                        let _ = app_handle.emit("snapshelf://error", err);
+                        let _ = app_handle.emit("iligpit://error", err);
                     }
                 }
             }
@@ -644,7 +644,7 @@ fn start_background_scan(app: &AppHandle, kind: &str) -> AppResult<ScanProgress>
             cancelled: false,
             done: false,
         };
-        let _ = app_handle.emit("snapshelf://scan-progress", &progress);
+        let _ = app_handle.emit("iligpit://scan-progress", &progress);
 
         let mut dirty = false;
         let mut since_checkpoint = 0usize;
@@ -662,7 +662,7 @@ fn start_background_scan(app: &AppHandle, kind: &str) -> AppResult<ScanProgress>
                 .unwrap_or_default();
             progress.current = idx;
             progress.current_file = Some(file_label);
-            let _ = app_handle.emit("snapshelf://scan-progress", &progress);
+            let _ = app_handle.emit("iligpit://scan-progress", &progress);
 
             if !file.is_file() || watcher::should_ignore_file(&file) {
                 progress.current = idx + 1;
@@ -672,7 +672,7 @@ fn start_background_scan(app: &AppHandle, kind: &str) -> AppResult<ScanProgress>
             let hash_opt = match sha256_file_bounded(&file, MAX_HASH_BYTES) {
                 Ok(h) => h,
                 Err(err) => {
-                    let _ = app_handle.emit("snapshelf://error", err);
+                    let _ = app_handle.emit("iligpit://error", err);
                     progress.current = idx + 1;
                     continue;
                 }
@@ -758,7 +758,7 @@ fn start_background_scan(app: &AppHandle, kind: &str) -> AppResult<ScanProgress>
                                 emitted_entry = Some(entry);
                                 if since_checkpoint >= SCAN_CHECKPOINT_EVERY {
                                     if let Err(err) = guard.persist_runtime() {
-                                        let _ = app_handle.emit("snapshelf://error", err);
+                                        let _ = app_handle.emit("iligpit://error", err);
                                     } else {
                                         dirty = false;
                                         since_checkpoint = 0;
@@ -770,7 +770,7 @@ fn start_background_scan(app: &AppHandle, kind: &str) -> AppResult<ScanProgress>
                             }
                             Ok(None) => {}
                             Err(err) => {
-                                let _ = app_handle.emit("snapshelf://error", err);
+                                let _ = app_handle.emit("iligpit://error", err);
                             }
                         }
                     }
@@ -784,9 +784,9 @@ fn start_background_scan(app: &AppHandle, kind: &str) -> AppResult<ScanProgress>
             }
 
             if let Some(entry) = emitted_entry {
-                let _ = app_handle.emit("snapshelf://activity", &entry);
+                let _ = app_handle.emit("iligpit://activity", &entry);
                 if entry.status == ActionStatus::NeedsReview {
-                    let _ = app_handle.emit("snapshelf://needs-review", &entry);
+                    let _ = app_handle.emit("iligpit://needs-review", &entry);
                 }
             }
             if let Some((snap, mui)) = checkpoint_out {
@@ -794,7 +794,7 @@ fn start_background_scan(app: &AppHandle, kind: &str) -> AppResult<ScanProgress>
             }
 
             progress.current = idx + 1;
-            let _ = app_handle.emit("snapshelf://scan-progress", &progress);
+            let _ = app_handle.emit("iligpit://scan-progress", &progress);
 
             if did_heavy && idx + 1 < batch_total && !scan_cancel.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(HEAVY_PACE_MS));
@@ -810,7 +810,7 @@ fn start_background_scan(app: &AppHandle, kind: &str) -> AppResult<ScanProgress>
                 if dirty
                     && let Err(err) = guard.persist_runtime()
                 {
-                    let _ = app_handle.emit("snapshelf://error", err);
+                    let _ = app_handle.emit("iligpit://error", err);
                 }
                 guard
                     .snapshot(&app_handle)
@@ -826,8 +826,8 @@ fn start_background_scan(app: &AppHandle, kind: &str) -> AppResult<ScanProgress>
         progress.active = false;
         progress.done = true;
         progress.current_file = None;
-        let _ = app_handle.emit("snapshelf://scan-progress", &progress);
-        let _ = app_handle.emit("snapshelf://mascot-scanning", false);
+        let _ = app_handle.emit("iligpit://scan-progress", &progress);
+        let _ = app_handle.emit("iligpit://mascot-scanning", false);
         scan_in_flight.store(false, Ordering::SeqCst);
     });
 
@@ -845,20 +845,20 @@ fn run_drop_batch(app: AppHandle, raw_paths: Vec<PathBuf>) {
 
     if in_flight.swap(true, Ordering::SeqCst) {
         let _ = app.emit(
-            "snapshelf://error",
-            AppError::StateLock("Snappy is still sorting the previous drop. Try again in a moment.".to_string()),
+            "iligpit://error",
+            AppError::StateLock("Iggy is still sorting the previous drop. Try again in a moment.".to_string()),
         );
         return;
     }
 
     thread::spawn(move || {
-        let _ = app.emit("snapshelf://mascot-scanning", true);
+        let _ = app.emit("iligpit://mascot-scanning", true);
 
         let (accepted, mut summary, rules_snapshot) = {
             let managed = app.state::<ManagedState>();
             let Ok(guard) = managed.0.lock() else {
                 in_flight.store(false, Ordering::SeqCst);
-                let _ = app.emit("snapshelf://mascot-scanning", false);
+                let _ = app.emit("iligpit://mascot-scanning", false);
                 return;
             };
             let (acc, sum) = filter_dropped_paths(&raw_paths, &guard.config);
@@ -921,29 +921,29 @@ fn run_drop_batch(app: AppHandle, raw_paths: Vec<PathBuf>) {
         }
 
         if let Some(err) = persist_err {
-            let _ = app.emit("snapshelf://error", err);
+            let _ = app.emit("iligpit://error", err);
         }
         if let Some(entry) = new_entries.last() {
-            let _ = app.emit("snapshelf://activity", entry);
+            let _ = app.emit("iligpit://activity", entry);
             if new_entries.iter().any(|e| e.status == ActionStatus::NeedsReview) {
-                let _ = app.emit("snapshelf://needs-review", entry);
+                let _ = app.emit("iligpit://needs-review", entry);
             }
         }
         if let (Some(snap), Some(mui)) = (snap_out, mascot_ui_out) {
             broadcast_state(&app, &snap, &mui);
         }
-        let _ = app.emit("snapshelf://drop-batch-result", &summary);
-        let _ = app.emit("snapshelf://mascot-scanning", false);
+        let _ = app.emit("iligpit://drop-batch-result", &summary);
+        let _ = app.emit("iligpit://mascot-scanning", false);
         in_flight.store(false, Ordering::SeqCst);
     });
 }
 
 fn build_mascot_context_menu(app: &AppHandle, state: &CoreState) -> tauri::Result<Menu<Wry>> {
-    let open_item = MenuItem::with_id(app, "m_open", "Open SnapShelf", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, "m_open", "Open I-Ligpit", true, None::<&str>)?;
     let undock_item = MenuItem::with_id(
         app,
         "m_undock",
-        "Bring Snappy out",
+        "Bring Iggy out",
         state.config.mascot.peek_edge != PeekEdge::None,
         None::<&str>,
     )?;
@@ -974,7 +974,7 @@ fn build_mascot_context_menu(app: &AppHandle, state: &CoreState) -> tauri::Resul
         None::<&str>,
     )?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let hide_item = MenuItem::with_id(app, "m_hide", "Hide Snappy", true, None::<&str>)?;
+    let hide_item = MenuItem::with_id(app, "m_hide", "Hide Iggy", true, None::<&str>)?;
 
     Menu::with_items(
         app,
@@ -997,7 +997,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         "open" | "m_open" => show_main_window(app, None),
         "scan" | "m_scan" => {
             if let Err(err) = start_background_scan(app, "watched") {
-                let _ = app.emit("snapshelf://error", err);
+                let _ = app.emit("iligpit://error", err);
             }
         }
         "pause" | "m_pause" => {
@@ -1006,7 +1006,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 managed.0.lock().ok().and_then(|mut guard| {
                     guard.config.paused = !guard.config.paused;
                     if let Err(err) = guard.persist_config() {
-                        let _ = app.emit("snapshelf://error", err);
+                        let _ = app.emit("iligpit://error", err);
                     }
                     guard.sync_tray();
                     guard.snapshot(app).ok().map(|s| (s, guard.mascot_ui_state()))
@@ -1022,7 +1022,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 managed.0.lock().ok().and_then(|mut guard| {
                     guard.config.dry_run = !guard.config.dry_run;
                     if let Err(err) = guard.persist_config() {
-                        let _ = app.emit("snapshelf://error", err);
+                        let _ = app.emit("iligpit://error", err);
                     }
                     guard.sync_tray();
                     guard.snapshot(app).ok().map(|s| (s, guard.mascot_ui_state()))
@@ -1042,7 +1042,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                         !guard.config.mascot.enabled
                     };
                     if let Err(err) = guard.persist_config() {
-                        let _ = app.emit("snapshelf://error", err);
+                        let _ = app.emit("iligpit://error", err);
                     }
                     guard.sync_tray();
                     guard.snapshot(app).ok().map(|s| (s, guard.mascot_ui_state()))
@@ -1070,7 +1070,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                         MascotMode::Patrol
                     };
                     if let Err(err) = guard.persist_config() {
-                        let _ = app.emit("snapshelf://error", err);
+                        let _ = app.emit("iligpit://error", err);
                     }
                     guard.snapshot(app).ok().map(|s| (s, guard.mascot_ui_state()))
                 })
@@ -1214,7 +1214,7 @@ fn undock_mascot_internal(app: &AppHandle) {
                 guard.mascot_rt.pet_state = PetState::Idle;
             }
             if let Err(err) = guard.persist_config() {
-                let _ = app.emit("snapshelf://error", err);
+                let _ = app.emit("iligpit://error", err);
             }
             guard.snapshot(app).ok().map(|s| (s, guard.mascot_ui_state()))
         })
@@ -1245,7 +1245,7 @@ fn set_mascot_hover(hovering: bool, app: AppHandle, state: State<'_, ManagedStat
         }
     };
     if let Some(ui) = mui {
-        let _ = app.emit("snapshelf://mascot-state", &ui);
+        let _ = app.emit("iligpit://mascot-state", &ui);
     }
     Ok(())
 }
@@ -1277,7 +1277,7 @@ fn open_destination_root(app: AppHandle, state: State<'_, ManagedState>) -> AppR
     };
     app.opener()
         .open_path(root.to_string_lossy().into_owned(), None::<&str>)
-        .map_err(|e| AppError::Io(format!("Unable to open SnapShelf folder: {e}")))
+        .map_err(|e| AppError::Io(format!("Unable to open I-Ligpit folder: {e}")))
 }
 
 #[tauri::command]
@@ -1285,7 +1285,7 @@ fn open_mascot_menu(app: AppHandle, state: State<'_, ManagedState>) -> AppResult
     let menu = {
         let guard = lock_state(&state)?;
         build_mascot_context_menu(&app, &guard)
-            .map_err(|e| AppError::Io(format!("Build Snappy menu: {e}")))?
+            .map_err(|e| AppError::Io(format!("Build Iggy menu: {e}")))?
     };
     if let Some(window) = app.get_webview_window("mascot") {
         let _ = window.popup_menu(&menu);
@@ -1505,7 +1505,7 @@ fn add_watched_dir(
         (guard.snapshot(&app)?, guard.mascot_ui_state(), err)
     };
     if let Some(err) = watch_err {
-        let _ = app.emit("snapshelf://error", err);
+        let _ = app.emit("iligpit://error", err);
     }
     broadcast_state(&app, &snap, &mui);
     Ok(snap)
@@ -1525,7 +1525,7 @@ fn remove_watched_dir(
         (guard.snapshot(&app)?, guard.mascot_ui_state(), err)
     };
     if let Some(err) = watch_err {
-        let _ = app.emit("snapshelf://error", err);
+        let _ = app.emit("iligpit://error", err);
     }
     broadcast_state(&app, &snap, &mui);
     Ok(snap)
@@ -1634,12 +1634,37 @@ fn default_paths(app: &AppHandle) -> (Vec<PathBuf>, PathBuf, PathBuf) {
     }
     let watched = dedup_paths(watched);
     let docs = app.path().document_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let dest = docs.join("SnapShelf Library");
+    let dest = docs.join("I-Ligpit Library");
     let data_dir = app
         .path()
         .app_data_dir()
-        .unwrap_or_else(|_| dest.join(".snapshelf"));
+        .unwrap_or_else(|_| dest.join(".iligpit"));
     (watched, dest, data_dir)
+}
+
+fn migrate_legacy_snapshelf_data(data_dir: &std::path::Path) -> bool {
+    if data_dir.join("config.json").exists() {
+        return false;
+    }
+    let Some(parent) = data_dir.parent() else {
+        return false;
+    };
+    let legacy_dir = parent.join("com.snapshelf.app");
+    if !legacy_dir.is_dir() || !legacy_dir.join("config.json").exists() {
+        return false;
+    }
+    if std::fs::create_dir_all(data_dir).is_err() {
+        return false;
+    }
+    let mut copied = false;
+    for file in ["config.json", "history.json", "hashes.json"] {
+        let src = legacy_dir.join(file);
+        let dst = data_dir.join(file);
+        if src.is_file() && !dst.exists() && std::fs::copy(&src, &dst).is_ok() {
+            copied = true;
+        }
+    }
+    copied
 }
 
 fn build_tray(
@@ -1648,16 +1673,16 @@ fn build_tray(
     dry_run: bool,
     mascot_enabled: bool,
 ) -> tauri::Result<TrayControls> {
-    let open_item = MenuItem::with_id(app, "open", "Open SnapShelf", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, "open", "Open I-Ligpit", true, None::<&str>)?;
     let scan_item = MenuItem::with_id(app, "scan", "Scan now", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let mascot_item =
-        CheckMenuItem::with_id(app, "mascot_toggle", "Show Snappy", true, mascot_enabled, None::<&str>)?;
+        CheckMenuItem::with_id(app, "mascot_toggle", "Show Iggy", true, mascot_enabled, None::<&str>)?;
     let pause_item = CheckMenuItem::with_id(app, "pause", "Pause sorting", true, paused, None::<&str>)?;
     let dry_run_item =
         CheckMenuItem::with_id(app, "dry_run", "Dry-run preview", true, dry_run, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit SnapShelf", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit I-Ligpit", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -1675,7 +1700,7 @@ fn build_tray(
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("SnapShelf — On-device file sorter")
+        .tooltip("I-Ligpit — On-device file sorter")
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -1707,7 +1732,7 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                 Ok(()) => {}
                 Err(AppError::FileNotFound(_)) => continue,
                 Err(err) => {
-                    let _ = app.emit("snapshelf://error", err);
+                    let _ = app.emit("iligpit://error", err);
                     continue;
                 }
             }
@@ -1716,7 +1741,7 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                 let managed = app.state::<ManagedState>();
                 let Ok(guard) = managed.0.lock() else {
                     let _ = app.emit(
-                        "snapshelf://error",
+                        "iligpit://error",
                         AppError::StateLock("Internal state lock poisoned".to_string()),
                     );
                     continue;
@@ -1737,7 +1762,7 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
             let hash_opt = match sha256_file_bounded(&path, MAX_HASH_BYTES) {
                 Ok(h) => h,
                 Err(err) => {
-                    let _ = app.emit("snapshelf://error", err);
+                    let _ = app.emit("iligpit://error", err);
                     continue;
                 }
             };
@@ -1755,7 +1780,7 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                 let managed = app.state::<ManagedState>();
                 let Ok(mut guard) = managed.0.lock() else {
                     let _ = app.emit(
-                        "snapshelf://error",
+                        "iligpit://error",
                         AppError::StateLock("Internal state lock poisoned".to_string()),
                     );
                     continue;
@@ -1779,7 +1804,7 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                 ) {
                     Ok(Some(entry)) => {
                         if let Err(err) = guard.persist_runtime() {
-                            let _ = app.emit("snapshelf://error", err);
+                            let _ = app.emit("iligpit://error", err);
                         }
                         guard
                             .snapshot(&app)
@@ -1788,15 +1813,15 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                     }
                     Ok(None) => None,
                     Err(err) => {
-                        let _ = app.emit("snapshelf://error", err);
+                        let _ = app.emit("iligpit://error", err);
                         None
                     }
                 }
             };
             if let Some((entry, snap, mui)) = result {
-                let _ = app.emit("snapshelf://activity", &entry);
+                let _ = app.emit("iligpit://activity", &entry);
                 if entry.status == ActionStatus::NeedsReview {
-                    let _ = app.emit("snapshelf://needs-review", &entry);
+                    let _ = app.emit("iligpit://needs-review", &entry);
                 }
                 broadcast_state(&app, &snap, &mui);
             }
@@ -1920,7 +1945,7 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                 } else {
                     let managed = app.state::<ManagedState>();
                     if let Ok(guard) = managed.0.lock() {
-                        let _ = app.emit("snapshelf://mascot-state", guard.mascot_ui_state());
+                        let _ = app.emit("iligpit://mascot-state", guard.mascot_ui_state());
                     }
                 }
                 continue;
@@ -1976,7 +2001,7 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                     && now >= guard.mascot_rt.landing_until_ms
                 {
                     guard.mascot_rt.pet_state = PetState::Idle;
-                    let _ = app.emit("snapshelf://mascot-state", guard.mascot_ui_state());
+                    let _ = app.emit("iligpit://mascot-state", guard.mascot_ui_state());
                     None
                 } else {
                     None
@@ -1985,7 +2010,7 @@ fn spawn_mascot_supervisor(app: AppHandle) {
             if let Some((nx, ny, maybe_ui)) = physics_out {
                 apply_mascot_position(&app, nx, ny);
                 if let Some(ui) = maybe_ui {
-                    let _ = app.emit("snapshelf://mascot-state", &ui);
+                    let _ = app.emit("iligpit://mascot-state", &ui);
                 }
                 continue;
             }
@@ -2052,7 +2077,7 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                     })
                 };
                 if let Some(g) = gaze {
-                    let _ = app.emit("snapshelf://mascot-gaze", g);
+                    let _ = app.emit("iligpit://mascot-gaze", g);
                 }
             }
 
@@ -2164,7 +2189,7 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                     apply_mascot_position(&app, nx, ny);
                 }
                 if let Some(ui) = maybe_ui {
-                    let _ = app.emit("snapshelf://mascot-state", &ui);
+                    let _ = app.emit("iligpit://mascot-state", &ui);
                 }
             }
         }
@@ -2173,7 +2198,7 @@ fn spawn_mascot_supervisor(app: AppHandle) {
 
 fn create_companion_windows(app: &AppHandle) -> tauri::Result<()> {
     let _mascot = WebviewWindowBuilder::new(app, "mascot", WebviewUrl::App("mascot.html".into()))
-        .title("Snappy")
+        .title("Iggy")
         .inner_size(MASCOT_WIDTH as f64, MASCOT_HEIGHT as f64)
         .transparent(true)
         .decorations(false)
@@ -2187,7 +2212,7 @@ fn create_companion_windows(app: &AppHandle) -> tauri::Result<()> {
 
     let _popover =
         WebviewWindowBuilder::new(app, "popover", WebviewUrl::App("popover.html".into()))
-            .title("Snappy Helper")
+            .title("Iggy Helper")
             .inner_size(POPOVER_WIDTH as f64, POPOVER_HEIGHT as f64)
             .transparent(true)
             .decorations(false)
@@ -2232,13 +2257,13 @@ pub fn run() {
                 }
                 ("mascot", WindowEvent::DragDrop(drop_event)) => match drop_event {
                     DragDropEvent::Enter { .. } | DragDropEvent::Over { .. } => {
-                        let _ = app.emit("snapshelf://mascot-drop-hover", true);
+                        let _ = app.emit("iligpit://mascot-drop-hover", true);
                     }
                     DragDropEvent::Leave => {
-                        let _ = app.emit("snapshelf://mascot-drop-hover", false);
+                        let _ = app.emit("iligpit://mascot-drop-hover", false);
                     }
                     DragDropEvent::Drop { paths, .. } => {
-                        let _ = app.emit("snapshelf://mascot-drop-hover", false);
+                        let _ = app.emit("iligpit://mascot-drop-hover", false);
                         run_drop_batch(app.clone(), paths.clone());
                     }
                     _ => {}
@@ -2282,7 +2307,7 @@ pub fn run() {
                         }
                     };
                     if let Some(ui) = emit_drag {
-                        let _ = app.emit("snapshelf://mascot-state", &ui);
+                        let _ = app.emit("iligpit://mascot-state", &ui);
                     }
                 }
                 _ => {}
@@ -2291,6 +2316,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let (default_watched, default_dest, data_dir) = default_paths(&handle);
+            let _ = migrate_legacy_snapshelf_data(&data_dir);
             let config_path = data_dir.join("config.json");
             let hash_index_path = data_dir.join("hashes.json");
             let history_path = data_dir.join("history.json");
@@ -2321,7 +2347,7 @@ pub fn run() {
             let active_watcher = match watcher::start_watcher(&config.watched_dirs, tx.clone()) {
                 Ok(w) => Some(w),
                 Err(err) => {
-                    let _ = handle.emit("snapshelf://error", err);
+                    let _ = handle.emit("iligpit://error", err);
                     None
                 }
             };
@@ -2362,7 +2388,7 @@ pub fn run() {
             })));
 
             if let Err(err) = create_companion_windows(&handle) {
-                let _ = handle.emit("snapshelf://error", AppError::Io(err.to_string()));
+                let _ = handle.emit("iligpit://error", AppError::Io(err.to_string()));
             }
             sync_mascot_visibility_and_pos(&handle);
 
@@ -2458,5 +2484,29 @@ mod tests {
         assert!(combined[1].from_disk);
         assert_eq!(combined[2].id, "disk-dup-copy.pdf");
         assert!(combined[2].from_disk);
+    }
+
+    #[test]
+    fn migrates_legacy_snapshelf_app_data_once_without_overwriting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join("com.snapshelf.app");
+        let next = tmp.path().join("com.iligpit.app");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("config.json"), b"{\"dry_run\":false}").unwrap();
+        std::fs::write(legacy.join("history.json"), b"{\"entries\":[]}").unwrap();
+
+        assert!(migrate_legacy_snapshelf_data(&next));
+        assert_eq!(
+            std::fs::read_to_string(next.join("config.json")).unwrap(),
+            "{\"dry_run\":false}"
+        );
+        assert!(next.join("history.json").is_file());
+
+        std::fs::write(next.join("config.json"), b"{\"dry_run\":true}").unwrap();
+        assert!(!migrate_legacy_snapshelf_data(&next));
+        assert_eq!(
+            std::fs::read_to_string(next.join("config.json")).unwrap(),
+            "{\"dry_run\":true}"
+        );
     }
 }

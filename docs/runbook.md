@@ -1,8 +1,8 @@
-# Runbook: SnapShelf
+# Runbook: I-Ligpit
 
 **Updated:** 2026-12-23 · **Owner:** ejay-detera · **Source of truth:** [`foundation.md`](foundation.md)
 
-> Operational reality only. SnapShelf is a local-first desktop app with no backend server, no production cloud, and no telemetry.
+> Operational reality only. I-Ligpit is a local-first desktop app with no backend server, no production cloud, and no telemetry.
 
 ## 1. Local Setup & Fast Feedback
 
@@ -19,7 +19,7 @@ pnpm tauri dev
 
 ## 2. Environment Variable Names
 
-None required — SnapShelf runs 100% offline with zero API keys or secrets.
+None required — I-Ligpit runs 100% offline with zero API keys or secrets.
 
 ## 3. Verification & Build Commands
 
@@ -47,6 +47,6 @@ pnpm tauri build
 
 | # | Item | Impact | Owner | Status |
 |---|---|---|---|---|
-| 1 | Phase 1–3, Snappy 3D companion (`PR #4`), and Daily-Driver Power Pack (`Settings`, Watched Folders, Learning Loop, Rule Sandbox, `Alt+Shift+S`, `Ctrl+Z`, Autostart, Windows `nsis`/`msi` targets) complete | Live Windows soak + code-signing cert (`foundation.md` Q3) remaining | ejay-detera | Open |
+| 1 | Core engine, Iggy 3D companion (`PR #4`), Daily-Driver Power Pack (`PR #5`–`PR #7`), Low-Load Async Scan / Disk Sync / Re-Scan / Duplicate Recycle Bin (`PR #8`), and I-Ligpit/Iggy rebrand complete | Live Windows soak + code-signing cert (`foundation.md` Q3) remaining | ejay-detera | Open |
 | 2 | `src-tauri/tauri.conf.json` narrowed to Windows targets `["nsis", "msi"]` | Verified via `pnpm tauri build` | ejay-detera | Resolved |
-| 3 | No remote GitHub origin connected yet | Push / PR CI workflows not active remotely until repo created | ejay-detera | Open |
+| 3 | GitHub remote connected (`https://github.com/ejay-detera/I-Ligpit.git`) | Active PR workflow targeting `staging` | ejay-detera | Resolved |

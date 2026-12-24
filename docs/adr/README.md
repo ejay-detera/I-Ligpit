@@ -1,4 +1,4 @@
-# Architecture & Decision Records: SnapShelf
+# Architecture & Decision Records: I-Ligpit
 
 Primary decision memory for humans and AI agents. Before editing a subsystem, check the **Scoped Index** below for ADRs matching that path. Follow `accepted` ADRs; do not re-propose rejected options without new evidence.
 

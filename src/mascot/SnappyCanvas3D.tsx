@@ -103,7 +103,7 @@ export function SnappyCanvas3D({
     rig.root.scale.setScalar(0.92);
     scene.add(rig.root);
 
-    const unlistenGaze = listen<{ x: number; y: number }>("snapshelf://mascot-gaze", (e) => {
+    const unlistenGaze = listen<{ x: number; y: number }>("iligpit://mascot-gaze", (e) => {
       gazeRef.current = { x: e.payload.x, y: e.payload.y };
     });
 

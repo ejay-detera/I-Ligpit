@@ -23,7 +23,7 @@ dist-ssr
 *.sln
 *.sw?
 
-# Local SnapShelf sorted output (if destination_root coincides with repo on case-insensitive Windows)
+# Local I-Ligpit sorted output (guard against accidental repo-root output)
 /Not sure/
 /School/
 /Screenshots/
