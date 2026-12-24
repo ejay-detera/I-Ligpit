@@ -381,12 +381,18 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(entry.status, ActionStatus::NeedsReview);
-        assert!(entry.destination_path.starts_with(cfg.not_sure_dir()));
+        assert!(
+            entry
+                .destination_path
+                .starts_with(clean_path(fs::canonicalize(cfg.not_sure_dir()).unwrap()))
+        );
         assert!(!src.exists());
 
         let moved = assign_not_sure_file(&entry.id, "IT-301", &cfg, &mut index, &mut history).unwrap();
         assert_eq!(moved.status, ActionStatus::Moved);
-        assert!(moved.destination_path.starts_with(cfg.destination_root.join("IT-301")));
+        assert!(moved.destination_path.starts_with(clean_path(
+            fs::canonicalize(cfg.destination_root.join("IT-301")).unwrap()
+        )));
         assert!(moved.destination_path.exists());
     }
 
@@ -411,7 +417,9 @@ mod tests {
         assert_eq!(e2.status, ActionStatus::Duplicate);
         assert!(e1.destination_path.exists());
         assert!(e2.destination_path.exists());
-        assert!(e2.destination_path.starts_with(cfg.duplicates_dir()));
+        assert!(e2
+            .destination_path
+            .starts_with(clean_path(fs::canonicalize(cfg.duplicates_dir()).unwrap())));
     }
 
     #[test]
