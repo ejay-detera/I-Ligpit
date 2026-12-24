@@ -17,7 +17,7 @@
 flowchart LR
   FS["Watched Folders\n(Downloads + Screenshots)"] --> W["watcher.rs\n(stability + ignore partials)"]
   W --> D["duplicates.rs\n(SHA-256 index)"]
-  W --> C["classifier.rs\n(filename -> PDF -> WinOCR in-RAM)"]
+  W --> C["classifier.rs + extractor.rs\n(filename -> PDF -> WinOCR in-RAM)"]
   D --> M["mover.rs\n(atomic move / collision / Not sure / Dry-run)"]
   C --> M
   M --> H["history.rs\n(atomic JSON undo log, no OCR text)"]
