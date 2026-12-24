@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
     branches:
       - staging
@@ -64,7 +65,7 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
 
-      - name: Check Rust formatting and lints
+      - name: Check Rust lints (clippy)
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Run Rust tests

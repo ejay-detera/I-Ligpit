@@ -8,12 +8,12 @@
 
 | ID | Feature | Priority | Status | Entry Point (IPC / module / screen) | Runtime Verification (test / check) |
 |---|---|---|---|---|---|
-| F-01 | Folder Watcher & Incomplete-Download Filter | Must | planned | `src-tauri/src/watcher.rs` (Downloads + Screenshots) | Unit + temp-dir test ignoring `.crdownload`/`.part`/`.tmp` and locked files |
-| F-02 | Tiered On-Device Classifier (filename → PDF text → Windows OCR) | Must | planned | `src-tauri/src/classifier.rs` | Unit tests for rule match, PDF text match, OCR in-memory drop, missing OCR pack fallback |
-| F-03 | Safe Mover, Collision Naming, `Not sure/` Folder & Dry-Run Mode | Must | planned | `src-tauri/src/mover.rs` | Unit tests for collision `(1)`, cross-volume fallback, path-escape rejection, dry-run no-op, low-confidence → `Not sure/` |
-| F-04 | SHA-256 Duplicate Detection (flag / `_Duplicates/`, never delete) | Must | planned | `src-tauri/src/duplicates.rs` | Unit tests verifying identical bytes flagged and original + copy both preserved |
-| F-05 | 1-Click Undo & Activity History (no OCR text persisted) | Must | planned | `src-tauri/src/history.rs` + Undo button in `src/App.tsx` | Unit + integration test: move → undo restores exact path; OCR text absent from persisted JSON |
-| F-06 | Subject Rules Manager & Tray-First UI (Pause/Resume, Dry-Run, Autostart) | Must | planned | `src/App.tsx` + Tauri tray menu | Manual Windows UI check + IPC error/loading state tests |
+| F-01 | Folder Watcher & Incomplete-Download Filter | Must | partial | `src-tauri/src/watcher.rs` (Downloads + Screenshots) | Unit tests passing (`watcher::tests`); live OS event soak pending Phase 3 |
+| F-02 | Tiered On-Device Classifier (filename → PDF text → Windows OCR) | Must | partial | `src-tauri/src/classifier.rs` | Filename + `extra_text` hook verified (`classifier::tests`); PDF + Windows OCR planned (Phase 2) |
+| F-03 | Safe Mover, Collision Naming, `Not sure/` Folder & Dry-Run Mode | Must | verified | `src-tauri/src/mover.rs`, `src-tauri/src/config.rs` | `cargo test` (`mover::tests`, `config::tests`) — collision `(1)`, path escape, dry-run no-op, `Not sure/` + reassign |
+| F-04 | SHA-256 Duplicate Detection (flag / `_Duplicates/`, never delete) | Must | verified | `src-tauri/src/duplicates.rs`, `src-tauri/src/mover.rs` | `cargo test` (`duplicates::tests`, `mover::tests::duplicates_never_delete_and_move_copy_to_duplicates_folder`) |
+| F-05 | 1-Click Undo & Activity History (no OCR text persisted) | Must | partial | `src-tauri/src/history.rs`, `src-tauri/src/mover.rs` | Rust engine + Undo conflict/no-OCR-leak tests passing; UI Undo button planned (Phase 3) |
+| F-06 | Subject Rules Manager & Tray-First UI (Pause/Resume, Dry-Run, Autostart) | Must | partial | `src-tauri/src/lib.rs` (IPC commands + deletable `School`/`Screenshots` presets) | Rule/preset CRUD verified (`config::tests`); React UI + system tray planned (Phase 3) |
 | F-07 | Cloud AI / LLM Categorization | — | cut | — | Excluded for v1 privacy boundary (`ADR-0002`) |
 
 ## 2. User Stories & Acceptance Criteria

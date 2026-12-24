@@ -47,6 +47,6 @@ pnpm tauri build
 
 | # | Item | Impact | Owner | Status |
 |---|---|---|---|---|
-| 1 | Tauri scaffold currently renders default template UI (`greet` command) | Phases 1–3 not yet implemented | ejay-detera | Open |
+| 1 | Phase 1 Rust engine + IPC commands implemented; `src/App.tsx` still renders default template UI | Phases 2 (PDF + Windows OCR) and 3 (UI + tray) pending | ejay-detera | Open |
 | 2 | `src-tauri/tauri.conf.json` has `targets: "all"` while v1 targets Windows | Narrow bundle targets to Windows installer (`msi`/`nsis`) in Phase 4 | ejay-detera | Open |
 | 3 | No remote GitHub origin connected yet | Push / PR CI workflows not active remotely until repo created | ejay-detera | Open |

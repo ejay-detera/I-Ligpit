@@ -1,0 +1,361 @@
+use crate::error::{AppError, AppResult};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub const NOT_SURE_DIR: &str = "Not sure";
+pub const DUPLICATES_DIR: &str = "_Duplicates";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubjectRule {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub keywords: Vec<String>,
+    pub extensions: Vec<String>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppConfig {
+    pub watched_dirs: Vec<PathBuf>,
+    pub destination_root: PathBuf,
+    pub dry_run: bool,
+    pub paused: bool,
+    pub rules: Vec<SubjectRule>,
+}
+
+const RESERVED_WINDOWS_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+pub fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn starter_presets() -> Vec<SubjectRule> {
+    vec![
+        SubjectRule {
+            id: "preset-school".to_string(),
+            name: "School".to_string(),
+            folder: "School".to_string(),
+            keywords: vec![
+                "lecture",
+                "syllabus",
+                "assignment",
+                "homework",
+                "exam",
+                "midterm",
+                "finals",
+                "quiz",
+                "reviewer",
+                "handout",
+                "module",
+                "slides",
+                "worksheet",
+                "lab",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            extensions: Vec::new(),
+            enabled: true,
+        },
+        SubjectRule {
+            id: "preset-screenshots".to_string(),
+            name: "Screenshots".to_string(),
+            folder: "Screenshots".to_string(),
+            keywords: vec!["screenshot", "screen shot", "snip", "screen capture"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            extensions: Vec::new(),
+            enabled: true,
+        },
+    ]
+}
+
+impl AppConfig {
+    pub fn with_defaults(watched_dirs: Vec<PathBuf>, destination_root: PathBuf) -> Self {
+        Self {
+            watched_dirs,
+            destination_root,
+            dry_run: true,
+            paused: false,
+            rules: starter_presets(),
+        }
+    }
+
+    pub fn not_sure_dir(&self) -> PathBuf {
+        self.destination_root.join(NOT_SURE_DIR)
+    }
+
+    pub fn duplicates_dir(&self) -> PathBuf {
+        self.destination_root.join(DUPLICATES_DIR)
+    }
+
+    pub fn ensure_system_dirs(&self) -> AppResult<()> {
+        fs::create_dir_all(&self.destination_root)
+            .map_err(|e| AppError::io("create SnapShelf root", e))?;
+        fs::create_dir_all(self.not_sure_dir())
+            .map_err(|e| AppError::io("create Not sure folder", e))?;
+        fs::create_dir_all(self.duplicates_dir())
+            .map_err(|e| AppError::io("create _Duplicates folder", e))?;
+        Ok(())
+    }
+
+    pub fn add_rule(&mut self, rule: SubjectRule) -> AppResult<SubjectRule> {
+        validate_rule(&rule)?;
+        if self
+            .rules
+            .iter()
+            .any(|r| r.id == rule.id || r.name.eq_ignore_ascii_case(&rule.name))
+        {
+            return Err(AppError::DuplicateRule(format!(
+                "A rule named '{}' already exists",
+                rule.name
+            )));
+        }
+        self.rules.push(rule.clone());
+        Ok(rule)
+    }
+
+    pub fn update_rule(&mut self, updated: SubjectRule) -> AppResult<SubjectRule> {
+        validate_rule(&updated)?;
+        if self
+            .rules
+            .iter()
+            .any(|r| r.id != updated.id && r.name.eq_ignore_ascii_case(&updated.name))
+        {
+            return Err(AppError::DuplicateRule(format!(
+                "Another rule named '{}' already exists",
+                updated.name
+            )));
+        }
+        let slot = self
+            .rules
+            .iter_mut()
+            .find(|r| r.id == updated.id)
+            .ok_or_else(|| AppError::RuleNotFound(format!("Rule '{}' not found", updated.id)))?;
+        *slot = updated.clone();
+        Ok(updated)
+    }
+
+    pub fn delete_rule(&mut self, rule_id: &str) -> AppResult<()> {
+        let prev_len = self.rules.len();
+        self.rules.retain(|r| r.id != rule_id);
+        if self.rules.len() == prev_len {
+            return Err(AppError::RuleNotFound(format!(
+                "Rule '{rule_id}' not found"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn create_subject_folder(&self, name: &str) -> AppResult<PathBuf> {
+        let clean = validate_folder_name(name)?;
+        if clean.eq_ignore_ascii_case(NOT_SURE_DIR) || clean.eq_ignore_ascii_case(DUPLICATES_DIR) {
+            return Err(AppError::InvalidFolderName(format!(
+                "'{clean}' is reserved by SnapShelf"
+            )));
+        }
+        self.ensure_system_dirs()?;
+        let target = self.destination_root.join(&clean);
+        let root_canon = fs::canonicalize(&self.destination_root)
+            .map_err(|e| AppError::io("canonicalize SnapShelf root", e))?;
+        let candidate_parent = target
+            .parent()
+            .ok_or_else(|| AppError::path_escape(&target))?;
+        let parent_canon = fs::canonicalize(candidate_parent)
+            .map_err(|e| AppError::io("canonicalize parent directory", e))?;
+        if parent_canon != root_canon {
+            return Err(AppError::path_escape(&target));
+        }
+        fs::create_dir_all(&target).map_err(|e| AppError::io("create subject folder", e))?;
+        Ok(target)
+    }
+
+    pub fn list_subject_folders(&self) -> AppResult<Vec<String>> {
+        if !self.destination_root.exists() {
+            return Ok(Vec::new());
+        }
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&self.destination_root)
+            .map_err(|e| AppError::io("read SnapShelf root", e))?
+        {
+            let entry = entry.map_err(|e| AppError::io("read SnapShelf folder entry", e))?;
+            if !entry
+                .file_type()
+                .map_err(|e| AppError::io("inspect folder type", e))?
+                .is_dir()
+            {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.eq_ignore_ascii_case(NOT_SURE_DIR) || name.eq_ignore_ascii_case(DUPLICATES_DIR) {
+                continue;
+            }
+            names.push(name);
+        }
+        names.sort_by_key(|n| n.to_lowercase());
+        Ok(names)
+    }
+}
+
+pub fn validate_folder_name(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidFolderName(
+            "Folder name cannot be empty".to_string(),
+        ));
+    }
+    if trimmed.ends_with('.') || trimmed.contains("..") {
+        return Err(AppError::InvalidFolderName(format!(
+            "Invalid folder name '{trimmed}'"
+        )));
+    }
+    let bad_chars = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+    if trimmed.chars().any(|c| bad_chars.contains(&c) || c.is_control()) {
+        return Err(AppError::InvalidFolderName(format!(
+            "Folder name '{trimmed}' contains invalid characters"
+        )));
+    }
+    let mut components = Path::new(trimmed).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => {}
+        _ => {
+            return Err(AppError::InvalidFolderName(format!(
+                "Folder name '{trimmed}' must be a single folder segment"
+            )));
+        }
+    }
+    let stem = trimmed.split('.').next().unwrap_or(trimmed).to_ascii_uppercase();
+    if RESERVED_WINDOWS_NAMES.contains(&stem.as_str()) {
+        return Err(AppError::InvalidFolderName(format!(
+            "Folder name '{trimmed}' is reserved on Windows"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_rule(rule: &SubjectRule) -> AppResult<()> {
+    if rule.id.trim().is_empty() || rule.name.trim().is_empty() {
+        return Err(AppError::InvalidRule(
+            "Rule id and name are required".to_string(),
+        ));
+    }
+    validate_folder_name(&rule.folder)?;
+    let has_keyword = rule.keywords.iter().any(|k| !k.trim().is_empty());
+    let has_ext = rule.extensions.iter().any(|e| !e.trim().is_empty());
+    if !has_keyword && !has_ext {
+        return Err(AppError::InvalidRule(
+            "Add at least one keyword or file extension".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> AppResult<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| AppError::io("create state dir", e))?;
+    }
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp-{}-{}-{seq}", std::process::id(), now_unix_ms()));
+    let payload = serde_json::to_vec_pretty(value)?;
+    {
+        let mut file = File::create(&tmp).map_err(|e| AppError::io("create temp state file", e))?;
+        file.write_all(&payload)
+            .map_err(|e| AppError::io("write temp state file", e))?;
+        file.sync_all()
+            .map_err(|e| AppError::io("sync temp state file", e))?;
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        AppError::io("commit state file", e)
+    })
+}
+
+pub fn read_json_or_default<T: DeserializeOwned>(path: &Path, default: impl FnOnce() -> T) -> AppResult<T> {
+    if !path.exists() {
+        return Ok(default());
+    }
+    let bytes = fs::read(path).map_err(|e| AppError::io("read state file", e))?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn starter_presets_include_only_school_and_screenshots_and_are_deletable() {
+        let tmp = tempdir().unwrap();
+        let mut cfg = AppConfig::with_defaults(vec![tmp.path().join("Downloads")], tmp.path().join("SnapShelf"));
+        let names: Vec<_> = cfg.rules.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["School", "Screenshots"]);
+        assert!(cfg.dry_run);
+
+        cfg.delete_rule("preset-school").unwrap();
+        cfg.delete_rule("preset-screenshots").unwrap();
+        assert!(cfg.rules.is_empty());
+        assert!(matches!(cfg.delete_rule("preset-school"), Err(AppError::RuleNotFound(_))));
+    }
+
+    #[test]
+    fn rejects_invalid_and_reserved_folder_names() {
+        for bad in ["", "   ", "../outside", "a/b", "a\\b", "C:", "CON", "nul.txt", "trail.", "Not sure", "_Duplicates"] {
+            let tmp = tempdir().unwrap();
+            let cfg = AppConfig::with_defaults(vec![], tmp.path().join("SnapShelf"));
+            assert!(
+                cfg.create_subject_folder(bad).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn creates_valid_subject_folder_and_persists_json_atomically() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("SnapShelf");
+        let cfg = AppConfig::with_defaults(vec![], root.clone());
+        let created = cfg.create_subject_folder("IT-301").unwrap();
+        assert_eq!(created, root.join("IT-301"));
+        assert!(created.is_dir());
+        assert!(cfg.not_sure_dir().is_dir());
+        assert!(cfg.duplicates_dir().is_dir());
+
+        let state_path = tmp.path().join("config.json");
+        write_json_atomic(&state_path, &cfg).unwrap();
+        let mut updated = cfg.clone();
+        updated.dry_run = false;
+        write_json_atomic(&state_path, &updated).unwrap();
+        let reloaded: AppConfig = read_json_or_default(&state_path, || cfg.clone()).unwrap();
+        assert!(!reloaded.dry_run);
+        assert_eq!(cfg.list_subject_folders().unwrap(), vec!["IT-301"]);
+    }
+
+    #[test]
+    fn rejects_empty_rule_without_keywords_or_extensions() {
+        let tmp = tempdir().unwrap();
+        let mut cfg = AppConfig::with_defaults(vec![], tmp.path().join("SnapShelf"));
+        let err = cfg.add_rule(SubjectRule {
+            id: "r1".into(),
+            name: "Empty".into(),
+            folder: "Empty".into(),
+            keywords: vec!["   ".into()],
+            extensions: vec![],
+            enabled: true,
+        });
+        assert!(matches!(err, Err(AppError::InvalidRule(_))));
+    }
+}
