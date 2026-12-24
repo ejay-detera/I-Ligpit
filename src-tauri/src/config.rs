@@ -523,7 +523,8 @@ pub fn read_json_or_default<T: DeserializeOwned>(path: &Path, default: impl FnOn
         return Ok(default());
     }
     let bytes = fs::read(path).map_err(|e| AppError::io("read state file", e))?;
-    Ok(serde_json::from_slice(&bytes)?)
+    let payload = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    Ok(serde_json::from_slice(payload)?)
 }
 
 #[cfg(test)]
@@ -709,5 +710,22 @@ mod tests {
         assert_eq!(updated, crate::mover::clean_path(fs::canonicalize(&new_lib).unwrap()));
         assert!(cfg.not_sure_dir().is_dir());
         assert!(cfg.duplicates_dir().is_dir());
+    }
+
+    #[test]
+    fn read_json_or_default_strips_windows_utf8_bom() {
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("bom-config.json");
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(
+            br#"{"watched_dirs":[],"destination_root":"C:\\SnapShelf Library","dry_run":true,"paused":false,"rules":[]}"#,
+        );
+        fs::write(&file, bytes).unwrap();
+
+        let loaded: AppConfig =
+            read_json_or_default(&file, || AppConfig::with_defaults(vec![], PathBuf::from(".")))
+                .unwrap();
+        assert_eq!(loaded.destination_root, PathBuf::from(r"C:\SnapShelf Library"));
+        assert!(loaded.dry_run);
     }
 }
