@@ -159,10 +159,17 @@ export default function App() {
   const [watchedError, setWatchedError] = useState<string | null>(null);
   const [destError, setDestError] = useState<string | null>(null);
 
+  const mainRef = useRef<HTMLElement | null>(null);
   const snapshotRef = useRef<AppSnapshot | null>(null);
   useEffect(() => {
     snapshotRef.current = snapshot;
   }, [snapshot]);
+
+  useEffect(() => {
+    if (mainRef.current) {
+      mainRef.current.scrollTop = 0;
+    }
+  }, [view]);
 
   const loadState = useCallback(async () => {
     setLoading(true);
@@ -555,6 +562,7 @@ export default function App() {
   const history = snapshot?.history ?? [];
   const reviewEntries = history.filter((e) => e.status === "needs_review" && !e.undone);
   const duplicateEntries = history.filter((e) => e.status === "duplicate" && !e.undone);
+  const isReviewRescan = view === "review" && reviewEntries.length > 0;
 
   const headings: Record<View, { title: string; sub: string }> = {
     activity: {
@@ -717,34 +725,29 @@ export default function App() {
         </div>
       </aside>
 
-      <main className="main">
+      <main ref={mainRef} className="main">
         <header className="header">
           <div>
             <h1>{headings[view].title}</h1>
             <p className="header-sub">{headings[view].sub}</p>
           </div>
-          <div className="row-actions">
-            {view === "review" && reviewEntries.length > 0 && (
-              <button
-                type="button"
-                className="btn"
-                disabled={!snapshot || snapshot.config.paused || isScanning}
-                onClick={() => void handleRescanNotSure()}
-              >
-                <IconRefresh />
-                <span>Re-scan Not sure</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!snapshot || snapshot.config.paused || isScanning}
-              onClick={() => void handleScanNow()}
-            >
-              <IconRefresh />
-              <span>{isScanning ? "Scanning..." : "Scan now"}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!snapshot || snapshot.config.paused || isScanning}
+            onClick={() => void (isReviewRescan ? handleRescanNotSure() : handleScanNow())}
+          >
+            <IconRefresh />
+            <span>
+              {isScanning
+                ? isReviewRescan || scanProgress?.kind === "not_sure"
+                  ? "Re-scanning..."
+                  : "Scanning..."
+                : isReviewRescan
+                  ? "Re-scan"
+                  : "Scan now"}
+            </span>
+          </button>
         </header>
 
         {scanProgress?.active && (
@@ -838,7 +841,7 @@ export default function App() {
                 onClick={() => void handleRescanNotSure()}
               >
                 <IconRefresh />
-                <span>Re-scan Not sure</span>
+                <span>Re-scan</span>
               </button>
               <button
                 type="button"

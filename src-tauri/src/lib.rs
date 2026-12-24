@@ -178,6 +178,7 @@ pub struct MascotUiState {
     pub peek_edge: PeekEdge,
     pub peek_expanded: bool,
     pub hidden_for_fullscreen: bool,
+    pub hidden_for_main_window: bool,
     pub sound_enabled: bool,
     pub reduced_motion: bool,
     pub paused: bool,
@@ -215,6 +216,7 @@ struct MascotRuntime {
     hovering: bool,
     popover_open: bool,
     hidden_for_fullscreen: bool,
+    main_window_open: bool,
     expected_pos: Option<(i32, i32)>,
     ignore_move_until_ms: u64,
     dragging: bool,
@@ -244,6 +246,7 @@ impl Default for MascotRuntime {
             hovering: false,
             popover_open: false,
             hidden_for_fullscreen: false,
+            main_window_open: false,
             expected_pos: None,
             ignore_move_until_ms: 0,
             dragging: false,
@@ -311,6 +314,7 @@ impl CoreState {
             peek_edge: self.config.mascot.peek_edge,
             peek_expanded: self.mascot_rt.hovering || self.mascot_rt.popover_open,
             hidden_for_fullscreen: self.mascot_rt.hidden_for_fullscreen,
+            hidden_for_main_window: self.mascot_rt.main_window_open,
             sound_enabled: self.config.mascot.sound_enabled,
             reduced_motion: self.config.mascot.reduced_motion,
             paused: self.config.paused,
@@ -400,6 +404,14 @@ fn apply_mascot_geometry(app: &AppHandle, x: i32, y: i32, width: i32, height: i3
     }
 }
 
+fn should_show_mascot(
+    enabled: bool,
+    hidden_for_fullscreen: bool,
+    main_window_open: bool,
+) -> bool {
+    enabled && !hidden_for_fullscreen && !main_window_open
+}
+
 fn sync_mascot_visibility_and_pos(app: &AppHandle) {
     let areas = logical_work_areas(app);
     let (should_show, target_x, target_y, target_w, target_h, ui_state) = {
@@ -412,7 +424,11 @@ fn sync_mascot_visibility_and_pos(app: &AppHandle) {
         }
         let edge = guard.config.mascot.peek_edge;
         let (tw, th) = window_size_for_edge(edge);
-        let show = guard.config.mascot.enabled && !guard.mascot_rt.hidden_for_fullscreen;
+        let show = should_show_mascot(
+            guard.config.mascot.enabled,
+            guard.mascot_rt.hidden_for_fullscreen,
+            guard.mascot_rt.main_window_open,
+        );
         let base = guard.config.mascot.position.map(|p| (p.x, p.y));
         let (idx, (cx, cy)) = if let Some((bx, by)) = base {
             clamp_to_work_areas(bx, by, tw, th, &areas)
@@ -460,7 +476,39 @@ fn hide_popover_window(app: &AppHandle) {
     sync_mascot_visibility_and_pos(app);
 }
 
+fn set_main_window_open(app: &AppHandle, open: bool) {
+    let changed = {
+        let managed = app.state::<ManagedState>();
+        let Ok(mut guard) = managed.0.lock() else {
+            return;
+        };
+        let changed = guard.mascot_rt.main_window_open != open;
+        guard.mascot_rt.main_window_open = open;
+        if open {
+            guard.mascot_rt.popover_open = false;
+            guard.mascot_rt.dragging = false;
+            guard.mascot_rt.drag_samples.clear();
+            guard.mascot_rt.is_walking = false;
+            guard.mascot_rt.roam_target_x = None;
+            if matches!(
+                guard.mascot_rt.pet_state,
+                PetState::Falling | PetState::Landing | PetState::Walking
+            ) {
+                guard.mascot_rt.pet_state = PetState::Idle;
+            }
+        }
+        changed
+    };
+    if changed {
+        if open && let Some(pop) = app.get_webview_window("popover") {
+            let _ = pop.hide();
+        }
+        sync_mascot_visibility_and_pos(app);
+    }
+}
+
 fn show_main_window(app: &AppHandle, view: Option<&str>) {
+    set_main_window_open(app, true);
     hide_popover_window(app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -473,6 +521,19 @@ fn show_main_window(app: &AppHandle, view: Option<&str>) {
 }
 
 fn toggle_popover_internal(app: &AppHandle) {
+    let main_open = {
+        let managed = app.state::<ManagedState>();
+        managed
+            .0
+            .lock()
+            .map(|g| g.mascot_rt.main_window_open)
+            .unwrap_or(false)
+    };
+    if main_open {
+        show_main_window(app, None);
+        return;
+    }
+
     let areas = logical_work_areas(app);
     let Some(pop) = app.get_webview_window("popover") else {
         show_main_window(app, None);
@@ -1959,6 +2020,7 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                 };
                 if guard.mascot_rt.pet_state == PetState::Falling
                     && guard.config.mascot.peek_edge == PeekEdge::None
+                    && !guard.mascot_rt.main_window_open
                 {
                     let dt = (now.saturating_sub(guard.mascot_rt.last_physics_ms) as f64 / 1000.0)
                         .clamp(0.008, 0.04);
@@ -2065,6 +2127,7 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                         if !g.config.mascot.enabled
                             || g.config.mascot.peek_edge != PeekEdge::None
                             || g.mascot_rt.hidden_for_fullscreen
+                            || g.mascot_rt.main_window_open
                             || g.config.paused
                         {
                             return None;
@@ -2093,6 +2156,7 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                     && !guard.config.paused
                     && !guard.config.mascot.reduced_motion
                     && !guard.mascot_rt.hidden_for_fullscreen
+                    && !guard.mascot_rt.main_window_open
                     && !guard.mascot_rt.popover_open
                     && !guard.mascot_rt.dragging
                     && guard.mascot_rt.pet_state != PetState::Falling
@@ -2251,6 +2315,12 @@ pub fn run() {
                 ("main", WindowEvent::CloseRequested { api, .. }) => {
                     let _ = window.hide();
                     api.prevent_close();
+                    set_main_window_open(app, false);
+                }
+                ("main", WindowEvent::Resized(_)) => {
+                    let is_open = window.is_visible().unwrap_or(false)
+                        && !window.is_minimized().unwrap_or(false);
+                    set_main_window_open(app, is_open);
                 }
                 ("popover", WindowEvent::Focused(false)) => {
                     hide_popover_window(app);
@@ -2379,7 +2449,10 @@ pub fn run() {
                 watcher_tx: tx,
                 tray,
                 shortcut_status,
-                mascot_rt: MascotRuntime::default(),
+                mascot_rt: MascotRuntime {
+                    main_window_open: show_main_on_boot,
+                    ..MascotRuntime::default()
+                },
                 drop_in_flight: Arc::new(AtomicBool::new(false)),
                 scan_in_flight: Arc::new(AtomicBool::new(false)),
                 scan_cancel: Arc::new(AtomicBool::new(false)),
@@ -2508,5 +2581,26 @@ mod tests {
             std::fs::read_to_string(next.join("config.json")).unwrap(),
             "{\"dry_run\":true}"
         );
+    }
+
+    #[test]
+    fn should_show_mascot_hides_while_main_open_and_restores_without_losing_state() {
+        let mut cfg = config::MascotConfig {
+            enabled: true,
+            peek_edge: PeekEdge::Right,
+            position: Some(MascotPosition { x: 1856, y: 500 }),
+            ..config::MascotConfig::default()
+        };
+
+        assert!(should_show_mascot(cfg.enabled, false, false));
+        assert!(!should_show_mascot(cfg.enabled, false, true));
+        assert!(!should_show_mascot(cfg.enabled, true, false));
+        assert!(!should_show_mascot(false, false, false));
+
+        assert_eq!(cfg.peek_edge, PeekEdge::Right);
+        assert_eq!(cfg.position, Some(MascotPosition { x: 1856, y: 500 }));
+        cfg.peek_edge = PeekEdge::None;
+        assert!(should_show_mascot(cfg.enabled, false, false));
+        assert!(!should_show_mascot(cfg.enabled, false, true));
     }
 }
