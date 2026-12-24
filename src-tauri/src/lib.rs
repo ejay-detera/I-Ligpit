@@ -2,6 +2,7 @@ pub mod classifier;
 pub mod config;
 pub mod duplicates;
 pub mod error;
+pub mod extractor;
 pub mod history;
 pub mod mover;
 pub mod watcher;
@@ -167,7 +168,9 @@ fn scan_now(app: AppHandle, state: State<'_, ManagedState>) -> AppResult<AppSnap
                 history,
                 ..
             } = &mut *guard;
-            match mover::process_file(&file, config, hash_index, history, None) {
+            match mover::process_file_with(&file, config, hash_index, history, || {
+                extractor::extract_text_for_file(&file)
+            }) {
                 Ok(Some(entry)) => new_entries.push(entry),
                 Ok(None) => {}
                 Err(err) => {
@@ -239,7 +242,9 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                 history,
                 ..
             } = &mut *guard;
-            match mover::process_file(&path, config, hash_index, history, None) {
+            match mover::process_file_with(&path, config, hash_index, history, || {
+                extractor::extract_text_for_file(&path)
+            }) {
                 Ok(Some(entry)) => {
                     if let Err(err) = guard.persist_runtime() {
                         let _ = app.emit("snapshelf://error", err);

@@ -145,6 +145,20 @@ pub fn process_file(
     history: &mut HistoryStore,
     extra_text: Option<&str>,
 ) -> AppResult<Option<HistoryEntry>> {
+    let owned_extra = extra_text.map(str::to_owned);
+    process_file_with(src, config, hash_index, history, || owned_extra)
+}
+
+pub fn process_file_with<F>(
+    src: &Path,
+    config: &AppConfig,
+    hash_index: &mut HashIndex,
+    history: &mut HistoryStore,
+    extract_text: F,
+) -> AppResult<Option<HistoryEntry>>
+where
+    F: FnOnce() -> Option<String>,
+{
     if !src.is_file() || should_ignore_file(src) {
         return Ok(None);
     }
@@ -175,7 +189,7 @@ pub fn process_file(
                 Some(original),
             )
         } else {
-            match classify_file(&src_canon, &config.rules, extra_text) {
+            match classify_file(&src_canon, &config.rules, None) {
                 ClassifyOutcome::Matched {
                     rule_id,
                     folder,
@@ -190,13 +204,35 @@ pub fn process_file(
                         None,
                     )
                 }
-                ClassifyOutcome::NotSure { reason } => (
-                    config.not_sure_dir(),
-                    ActionStatus::NeedsReview,
-                    reason,
-                    None,
-                    None,
-                ),
+                ClassifyOutcome::NotSure { reason } => {
+                    let extracted = extract_text();
+                    match extracted
+                        .as_deref()
+                        .map(|text| classify_file(&src_canon, &config.rules, Some(text)))
+                    {
+                        Some(ClassifyOutcome::Matched {
+                            rule_id,
+                            folder,
+                            reason: content_reason,
+                        }) => {
+                            let safe_folder = validate_folder_name(&folder)?;
+                            (
+                                config.destination_root.join(safe_folder),
+                                ActionStatus::Moved,
+                                content_reason,
+                                Some(rule_id),
+                                None,
+                            )
+                        }
+                        _ => (
+                            config.not_sure_dir(),
+                            ActionStatus::NeedsReview,
+                            reason,
+                            None,
+                            None,
+                        ),
+                    }
+                }
             }
         };
 

@@ -9,7 +9,7 @@
 | ID | Feature | Priority | Status | Entry Point (IPC / module / screen) | Runtime Verification (test / check) |
 |---|---|---|---|---|---|
 | F-01 | Folder Watcher & Incomplete-Download Filter | Must | partial | `src-tauri/src/watcher.rs` (Downloads + Screenshots) | Unit tests passing (`watcher::tests`); live OS event soak pending Phase 3 |
-| F-02 | Tiered On-Device Classifier (filename → PDF text → Windows OCR) | Must | partial | `src-tauri/src/classifier.rs` | Filename + `extra_text` hook verified (`classifier::tests`); PDF + Windows OCR planned (Phase 2) |
+| F-02 | Tiered On-Device Classifier (filename → PDF text → Windows OCR) | Must | verified | `src-tauri/src/classifier.rs`, `src-tauri/src/extractor.rs` | `cargo test` (`classifier::tests`, `extractor::tests`) — real PDF + `Windows.Media.Ocr` PNG, corrupt PDF/image fallback, UTF-8 cap, no sensitive echo |
 | F-03 | Safe Mover, Collision Naming, `Not sure/` Folder & Dry-Run Mode | Must | verified | `src-tauri/src/mover.rs`, `src-tauri/src/config.rs` | `cargo test` (`mover::tests`, `config::tests`) — collision `(1)`, path escape, dry-run no-op, `Not sure/` + reassign |
 | F-04 | SHA-256 Duplicate Detection (flag / `_Duplicates/`, never delete) | Must | verified | `src-tauri/src/duplicates.rs`, `src-tauri/src/mover.rs` | `cargo test` (`duplicates::tests`, `mover::tests::duplicates_never_delete_and_move_copy_to_duplicates_folder`) |
 | F-05 | 1-Click Undo & Activity History (no OCR text persisted) | Must | partial | `src-tauri/src/history.rs`, `src-tauri/src/mover.rs` | Rust engine + Undo conflict/no-OCR-leak tests passing; UI Undo button planned (Phase 3) |
