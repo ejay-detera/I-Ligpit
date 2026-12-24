@@ -8,10 +8,19 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 const HASH_BUFFER_SIZE: usize = 64 * 1024;
+pub const MAX_HASH_BYTES: u64 = 100 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HashIndex {
     entries: HashMap<String, PathBuf>,
+}
+
+pub fn sha256_file_bounded(path: &Path, max_bytes: u64) -> AppResult<Option<String>> {
+    let meta = std::fs::metadata(path).map_err(|e| AppError::io("inspect file size before hashing", e))?;
+    if meta.len() > max_bytes {
+        return Ok(None);
+    }
+    sha256_file(path).map(Some)
 }
 
 pub fn sha256_file(path: &Path) -> AppResult<String> {
@@ -103,5 +112,14 @@ mod tests {
         let tmp = tempdir().unwrap();
         let err = sha256_file(&tmp.path().join("missing.bin"));
         assert!(matches!(err, Err(AppError::Io(_))));
+    }
+
+    #[test]
+    fn bounded_hash_skips_files_exceeding_byte_limit() {
+        let tmp = tempdir().unwrap();
+        let big = tmp.path().join("large.bin");
+        fs::write(&big, vec![42u8; 256]).unwrap();
+        assert_eq!(sha256_file_bounded(&big, 128).unwrap(), None);
+        assert!(sha256_file_bounded(&big, 512).unwrap().is_some());
     }
 }

@@ -430,6 +430,44 @@ impl AppConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskFileItem {
+    pub file_name: String,
+    pub path: PathBuf,
+    pub modified_ms: u64,
+}
+
+pub fn list_files_in_dir(dir: &Path) -> Vec<DiskFileItem> {
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || crate::watcher::should_ignore_file(&path) {
+            continue;
+        }
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        let modified_ms = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        out.push(DiskFileItem {
+            file_name,
+            path: crate::mover::clean_path(fs::canonicalize(&path).unwrap_or(path)),
+            modified_ms,
+        });
+    }
+    out.sort_by_key(|a| std::cmp::Reverse(a.modified_ms));
+    out
+}
+
 pub fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();

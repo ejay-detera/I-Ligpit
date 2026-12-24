@@ -10,10 +10,11 @@ pub mod watcher;
 
 use classifier::RulePreviewResult;
 use config::{
-    dedup_paths, migrate_legacy_mascot_config, now_unix_ms, read_json_or_default,
-    write_json_atomic, AppConfig, MascotMode, MascotPosition, PeekEdge, SubjectRule,
+    dedup_paths, list_files_in_dir, migrate_legacy_mascot_config, now_unix_ms,
+    read_json_or_default, write_json_atomic, AppConfig, DiskFileItem, MascotMode, MascotPosition,
+    PeekEdge, SubjectRule,
 };
-use duplicates::HashIndex;
+use duplicates::{sha256_file_bounded, HashIndex, MAX_HASH_BYTES};
 use error::{AppError, AppResult};
 use history::{ActionStatus, HistoryEntry, HistoryStore};
 use mascot::{
@@ -26,6 +27,7 @@ use mascot::{
 use mover::{filter_dropped_paths, prepare_drop_batch};
 use notify::RecommendedWatcher;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -42,6 +44,117 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 use tauri_plugin_opener::OpenerExt;
 
 const GLOBAL_SHORTCUT_LABEL: &str = "Alt+Shift+S";
+const MAX_SCAN_BATCH: usize = 50;
+const SCAN_CHECKPOINT_EVERY: usize = 5;
+const HEAVY_PACE_MS: u64 = 45;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanProgress {
+    pub active: bool,
+    pub kind: String,
+    pub current: usize,
+    pub total: usize,
+    pub remaining: usize,
+    pub current_file: Option<String>,
+    pub moved: usize,
+    pub needs_review: usize,
+    pub duplicate: usize,
+    pub dry_run: usize,
+    pub cancelled: bool,
+    pub done: bool,
+}
+
+#[cfg(windows)]
+fn set_below_normal_thread_priority() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    };
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
+#[cfg(not(windows))]
+fn set_below_normal_thread_priority() {}
+
+fn normalized_path_key(path: &std::path::Path) -> String {
+    mover::clean_path(path.to_path_buf())
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+fn reconcile_disk_entries(
+    history: &[HistoryEntry],
+    not_sure_files: &[DiskFileItem],
+    dup_files: &[DiskFileItem],
+) -> (Vec<HistoryEntry>, usize) {
+    let mut tracked_review: HashSet<String> = HashSet::new();
+    let mut tracked_dups: HashSet<String> = HashSet::new();
+    let mut pending_review = 0usize;
+
+    for entry in history {
+        if entry.undone {
+            continue;
+        }
+        match entry.status {
+            ActionStatus::NeedsReview => {
+                pending_review += 1;
+                tracked_review.insert(normalized_path_key(&entry.destination_path));
+            }
+            ActionStatus::Duplicate => {
+                tracked_dups.insert(normalized_path_key(&entry.destination_path));
+            }
+            _ => {}
+        }
+    }
+
+    let mut combined = history.to_vec();
+    for item in not_sure_files {
+        let key = normalized_path_key(&item.path);
+        if tracked_review.insert(key) {
+            pending_review += 1;
+            combined.push(HistoryEntry {
+                id: format!("disk-review-{}", item.file_name),
+                timestamp_ms: item.modified_ms,
+                file_name: item.file_name.clone(),
+                source_path: item.path.clone(),
+                destination_path: item.path.clone(),
+                sha256: String::new(),
+                status: ActionStatus::NeedsReview,
+                reason: "found in Not sure folder".to_string(),
+                rule_id: None,
+                duplicate_of: None,
+                undone: false,
+                user_dropped: false,
+                from_disk: true,
+            });
+        }
+    }
+
+    for item in dup_files {
+        let key = normalized_path_key(&item.path);
+        if tracked_dups.insert(key) {
+            combined.push(HistoryEntry {
+                id: format!("disk-dup-{}", item.file_name),
+                timestamp_ms: item.modified_ms,
+                file_name: item.file_name.clone(),
+                source_path: item.path.clone(),
+                destination_path: item.path.clone(),
+                sha256: String::new(),
+                status: ActionStatus::Duplicate,
+                reason: "found in _Duplicates folder".to_string(),
+                rule_id: None,
+                duplicate_of: None,
+                undone: false,
+                user_dropped: false,
+                from_disk: true,
+            });
+        }
+    }
+
+    (combined, pending_review)
+}
 
 fn default_global_shortcut() -> Shortcut {
     Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyS)
@@ -153,18 +266,27 @@ struct CoreState {
     shortcut_status: Option<String>,
     mascot_rt: MascotRuntime,
     drop_in_flight: Arc<AtomicBool>,
+    scan_in_flight: Arc<AtomicBool>,
+    scan_cancel: Arc<AtomicBool>,
+    dry_run_seen: Vec<PathBuf>,
+    cached_pending_review: usize,
 }
 
 pub struct ManagedState(Mutex<CoreState>);
 
 impl CoreState {
-    fn snapshot(&self, app: &AppHandle) -> AppResult<AppSnapshot> {
+    fn snapshot(&mut self, app: &AppHandle) -> AppResult<AppSnapshot> {
         let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
+        let not_sure_files = list_files_in_dir(&self.config.not_sure_dir());
+        let dup_files = list_files_in_dir(&self.config.duplicates_dir());
+        let (reconciled, pending_review_count) =
+            reconcile_disk_entries(&self.history.entries, &not_sure_files, &dup_files);
+        self.cached_pending_review = pending_review_count;
         Ok(AppSnapshot {
             config: self.config.clone(),
             subject_folders: self.config.list_subject_folders()?,
-            history: self.history.entries.clone(),
-            pending_review_count: self.history.pending_review_count(),
+            history: reconciled,
+            pending_review_count,
             shortcut_label: GLOBAL_SHORTCUT_LABEL.to_string(),
             shortcut_status: self.shortcut_status.clone(),
             autostart_enabled,
@@ -193,7 +315,7 @@ impl CoreState {
             reduced_motion: self.config.mascot.reduced_motion,
             paused: self.config.paused,
             dry_run: self.config.dry_run,
-            pending_review_count: self.history.pending_review_count(),
+            pending_review_count: self.cached_pending_review,
             patrol_dir: self.mascot_rt.patrol_dir,
             is_walking: self.mascot_rt.is_walking,
             pet_state: self.mascot_rt.pet_state,
@@ -410,50 +532,306 @@ fn toggle_popover_internal(app: &AppHandle) {
     let _ = pop.set_focus();
 }
 
-fn run_scan(app: &AppHandle) -> AppResult<AppSnapshot> {
-    let managed = app.state::<ManagedState>();
-    let mut guard = managed
-        .0
-        .lock()
-        .map_err(|_| AppError::StateLock("Internal state lock poisoned".to_string()))?;
-    if guard.config.paused {
-        return guard.snapshot(app);
+fn start_background_scan(app: &AppHandle, kind: &str) -> AppResult<ScanProgress> {
+    let kind_owned = kind.to_string();
+    let (scan_in_flight, scan_cancel) = {
+        let managed = app.state::<ManagedState>();
+        let guard = managed
+            .0
+            .lock()
+            .map_err(|_| AppError::StateLock("Internal state lock poisoned".to_string()))?;
+        if guard.config.paused {
+            return Err(AppError::StateLock(
+                "Sorting is paused. Resume sorting before scanning.".to_string(),
+            ));
+        }
+        (guard.scan_in_flight.clone(), guard.scan_cancel.clone())
+    };
+
+    if scan_in_flight.swap(true, Ordering::SeqCst) {
+        return Err(AppError::StateLock(
+            "A scan is already running. Wait or cancel it first.".to_string(),
+        ));
     }
-    let watched = guard.config.watched_dirs.clone();
-    let mut new_entries = Vec::new();
-    for dir in watched {
-        for file in watcher::list_candidate_files(&dir)? {
-            let CoreState {
-                config,
-                hash_index,
-                history,
-                ..
-            } = &mut *guard;
-            match mover::process_file_with(&file, config, hash_index, history, || {
-                extractor::extract_text_for_file(&file)
-            }) {
-                Ok(Some(entry)) => new_entries.push(entry),
-                Ok(None) => {}
-                Err(err) => {
-                    let _ = app.emit("snapshelf://error", err);
+    scan_cancel.store(false, Ordering::SeqCst);
+
+    let initial = ScanProgress {
+        active: true,
+        kind: kind_owned.clone(),
+        current: 0,
+        total: 0,
+        remaining: 0,
+        current_file: None,
+        moved: 0,
+        needs_review: 0,
+        duplicate: 0,
+        dry_run: 0,
+        cancelled: false,
+        done: false,
+    };
+
+    let app_handle = app.clone();
+    let _ = app_handle.emit("snapshelf://scan-progress", &initial);
+    let _ = app_handle.emit("snapshelf://mascot-scanning", true);
+
+    thread::spawn(move || {
+        set_below_normal_thread_priority();
+
+        let (watched_dirs, not_sure_dir, rules, dry_run, dry_seen) = {
+            let managed = app_handle.state::<ManagedState>();
+            let Ok(guard) = managed.0.lock() else {
+                scan_in_flight.store(false, Ordering::SeqCst);
+                let _ = app_handle.emit("snapshelf://mascot-scanning", false);
+                return;
+            };
+            (
+                guard.config.watched_dirs.clone(),
+                guard.config.not_sure_dir(),
+                guard.config.rules.clone(),
+                guard.config.dry_run,
+                guard.dry_run_seen.clone(),
+            )
+        };
+
+        let mut all_files: Vec<PathBuf> = Vec::new();
+        if kind_owned == "not_sure" {
+            for item in list_files_in_dir(&not_sure_dir) {
+                all_files.push(item.path);
+            }
+        } else {
+            for dir in &watched_dirs {
+                match watcher::list_candidate_files(dir) {
+                    Ok(files) => all_files.extend(files),
+                    Err(err) => {
+                        let _ = app_handle.emit("snapshelf://error", err);
+                    }
                 }
             }
         }
-    }
-    if !new_entries.is_empty() {
-        guard.persist_runtime()?;
-        for entry in &new_entries {
-            let _ = app.emit("snapshelf://activity", entry);
-            if entry.status == ActionStatus::NeedsReview {
-                let _ = app.emit("snapshelf://needs-review", entry);
+
+        if dry_run && !dry_seen.is_empty() {
+            let unseen: Vec<PathBuf> = all_files
+                .iter()
+                .filter(|p| !dry_seen.contains(p))
+                .cloned()
+                .collect();
+            if !unseen.is_empty() {
+                all_files = unseen;
+            } else {
+                let managed = app_handle.state::<ManagedState>();
+                if let Ok(mut guard) = managed.0.lock() {
+                    guard.dry_run_seen.clear();
+                }
             }
         }
-    }
-    let snap = guard.snapshot(app)?;
-    let mascot_ui = guard.mascot_ui_state();
-    drop(guard);
-    broadcast_state(app, &snap, &mascot_ui);
-    Ok(snap)
+
+        let total_candidates = all_files.len();
+        let batch: Vec<PathBuf> = all_files.into_iter().take(MAX_SCAN_BATCH).collect();
+        let batch_total = batch.len();
+        let remaining_after_batch = total_candidates.saturating_sub(batch_total);
+
+        let mut progress = ScanProgress {
+            active: true,
+            kind: kind_owned.clone(),
+            current: 0,
+            total: batch_total,
+            remaining: remaining_after_batch,
+            current_file: None,
+            moved: 0,
+            needs_review: 0,
+            duplicate: 0,
+            dry_run: 0,
+            cancelled: false,
+            done: false,
+        };
+        let _ = app_handle.emit("snapshelf://scan-progress", &progress);
+
+        let mut dirty = false;
+        let mut since_checkpoint = 0usize;
+
+        for (idx, file) in batch.into_iter().enumerate() {
+            if scan_cancel.load(Ordering::SeqCst) {
+                progress.cancelled = true;
+                progress.remaining = remaining_after_batch + batch_total.saturating_sub(idx);
+                break;
+            }
+
+            let file_label = file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            progress.current = idx;
+            progress.current_file = Some(file_label);
+            let _ = app_handle.emit("snapshelf://scan-progress", &progress);
+
+            if !file.is_file() || watcher::should_ignore_file(&file) {
+                progress.current = idx + 1;
+                continue;
+            }
+
+            let hash_opt = match sha256_file_bounded(&file, MAX_HASH_BYTES) {
+                Ok(h) => h,
+                Err(err) => {
+                    let _ = app_handle.emit("snapshelf://error", err);
+                    progress.current = idx + 1;
+                    continue;
+                }
+            };
+
+            let needs_content = matches!(
+                classifier::classify_file(&file, &rules, None),
+                classifier::ClassifyOutcome::NotSure { .. }
+            );
+            let is_known_dup = if kind_owned == "watched"
+                && let Some(ref h) = hash_opt
+            {
+                let managed = app_handle.state::<ManagedState>();
+                managed
+                    .0
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.hash_index.find_existing_original(h, &file))
+                    .is_some()
+            } else {
+                false
+            };
+
+            let will_extract = needs_content && !is_known_dup;
+            let did_heavy = will_extract && (extractor::is_pdf(&file) || extractor::is_ocr_image(&file));
+            let extracted = if will_extract {
+                extractor::extract_text_for_file(&file)
+            } else {
+                None
+            };
+
+            let mut checkpoint_out = None;
+            let mut emitted_entry = None;
+            let mut stop_paused = false;
+
+            {
+                let managed = app_handle.state::<ManagedState>();
+                if let Ok(mut guard) = managed.0.lock() {
+                    if guard.config.paused {
+                        stop_paused = true;
+                    } else {
+                        let CoreState {
+                            config,
+                            hash_index,
+                            history,
+                            ..
+                        } = &mut *guard;
+                        let step_res = if kind_owned == "not_sure" {
+                            mover::rescan_single_not_sure_file_with(
+                                &file,
+                                config,
+                                hash_index,
+                                history,
+                                Some(hash_opt),
+                                || extracted,
+                            )
+                        } else {
+                            mover::process_watched_prepared_with(
+                                &file,
+                                config,
+                                hash_index,
+                                history,
+                                hash_opt,
+                                || extracted,
+                            )
+                        };
+
+                        if guard.config.dry_run {
+                            guard.dry_run_seen.push(file.clone());
+                        }
+
+                        match step_res {
+                            Ok(Some(entry)) => {
+                                match entry.status {
+                                    ActionStatus::Moved => progress.moved += 1,
+                                    ActionStatus::NeedsReview => progress.needs_review += 1,
+                                    ActionStatus::Duplicate => progress.duplicate += 1,
+                                    ActionStatus::DryRun => progress.dry_run += 1,
+                                    ActionStatus::Undone => {}
+                                }
+                                dirty = true;
+                                since_checkpoint += 1;
+                                emitted_entry = Some(entry);
+                                if since_checkpoint >= SCAN_CHECKPOINT_EVERY {
+                                    if let Err(err) = guard.persist_runtime() {
+                                        let _ = app_handle.emit("snapshelf://error", err);
+                                    } else {
+                                        dirty = false;
+                                        since_checkpoint = 0;
+                                    }
+                                    if let Ok(snap) = guard.snapshot(&app_handle) {
+                                        checkpoint_out = Some((snap, guard.mascot_ui_state()));
+                                    }
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                let _ = app_handle.emit("snapshelf://error", err);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if stop_paused {
+                progress.cancelled = true;
+                progress.remaining = remaining_after_batch + batch_total.saturating_sub(idx);
+                break;
+            }
+
+            if let Some(entry) = emitted_entry {
+                let _ = app_handle.emit("snapshelf://activity", &entry);
+                if entry.status == ActionStatus::NeedsReview {
+                    let _ = app_handle.emit("snapshelf://needs-review", &entry);
+                }
+            }
+            if let Some((snap, mui)) = checkpoint_out {
+                broadcast_state(&app_handle, &snap, &mui);
+            }
+
+            progress.current = idx + 1;
+            let _ = app_handle.emit("snapshelf://scan-progress", &progress);
+
+            if did_heavy && idx + 1 < batch_total && !scan_cancel.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(HEAVY_PACE_MS));
+            }
+        }
+
+        let final_out = {
+            let managed = app_handle.state::<ManagedState>();
+            managed.0.lock().ok().and_then(|mut guard| {
+                if remaining_after_batch == 0 && !progress.cancelled {
+                    guard.dry_run_seen.clear();
+                }
+                if dirty
+                    && let Err(err) = guard.persist_runtime()
+                {
+                    let _ = app_handle.emit("snapshelf://error", err);
+                }
+                guard
+                    .snapshot(&app_handle)
+                    .ok()
+                    .map(|s| (s, guard.mascot_ui_state()))
+            })
+        };
+
+        if let Some((snap, mui)) = final_out {
+            broadcast_state(&app_handle, &snap, &mui);
+        }
+
+        progress.active = false;
+        progress.done = true;
+        progress.current_file = None;
+        let _ = app_handle.emit("snapshelf://scan-progress", &progress);
+        let _ = app_handle.emit("snapshelf://mascot-scanning", false);
+        scan_in_flight.store(false, Ordering::SeqCst);
+    });
+
+    Ok(initial)
 }
 
 fn run_drop_batch(app: AppHandle, raw_paths: Vec<PathBuf>) {
@@ -509,7 +887,7 @@ fn run_drop_batch(app: AppHandle, raw_paths: Vec<PathBuf>) {
                         history,
                         ..
                     } = &mut *guard;
-                    match mover::process_dropped_file_with(
+                    match mover::process_dropped_prepared_with(
                         &item.src,
                         config,
                         hash_index,
@@ -618,12 +996,9 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
     match id {
         "open" | "m_open" => show_main_window(app, None),
         "scan" | "m_scan" => {
-            let handle = app.clone();
-            thread::spawn(move || {
-                if let Err(err) = run_scan(&handle) {
-                    let _ = handle.emit("snapshelf://error", err);
-                }
-            });
+            if let Err(err) = start_background_scan(app, "watched") {
+                let _ = app.emit("snapshelf://error", err);
+            }
         }
         "pause" | "m_pause" => {
             let result = {
@@ -729,6 +1104,7 @@ fn set_dry_run(
     let (snap, mui) = {
         let mut guard = lock_state(&state)?;
         guard.config.dry_run = enabled;
+        guard.dry_run_seen.clear();
         guard.persist_config()?;
         guard.sync_tray();
         (guard.snapshot(&app)?, guard.mascot_ui_state())
@@ -974,7 +1350,7 @@ fn create_subject_folder(
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
     let (snap, mui) = {
-        let guard = lock_state(&state)?;
+        let mut guard = lock_state(&state)?;
         guard.config.create_subject_folder(&name)?;
         (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
@@ -1008,6 +1384,7 @@ fn undo_move(
 fn assign_not_sure_file(
     entry_id: String,
     folder_name: String,
+    file_name: Option<String>,
     learn_keyword: Option<String>,
     app: AppHandle,
     state: State<'_, ManagedState>,
@@ -1020,13 +1397,78 @@ fn assign_not_sure_file(
             history,
             ..
         } = &mut *guard;
-        mover::assign_not_sure_file(&entry_id, &folder_name, config, hash_index, history)?;
+        if let Some(stripped) = entry_id.strip_prefix("disk-review-") {
+            let target_name = file_name.as_deref().unwrap_or(stripped);
+            mover::assign_disk_not_sure_file(target_name, &folder_name, config, hash_index, history)?;
+        } else {
+            mover::assign_not_sure_file(&entry_id, &folder_name, config, hash_index, history)?;
+        }
         guard.persist_runtime()?;
         if let Some(kw) = learn_keyword.as_deref()
             && guard.config.learn_keyword_for_folder(&folder_name, kw)?
         {
             guard.persist_config()?;
         }
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn assign_duplicate_file(
+    entry_id: Option<String>,
+    file_name: String,
+    folder_name: String,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    let (snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        let CoreState {
+            config,
+            hash_index,
+            history,
+            ..
+        } = &mut *guard;
+        mover::assign_duplicate_file(
+            entry_id.as_deref(),
+            &file_name,
+            &folder_name,
+            config,
+            hash_index,
+            history,
+        )?;
+        guard.persist_runtime()?;
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn delete_duplicate_file(
+    entry_id: Option<String>,
+    file_name: String,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    let (snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        let CoreState {
+            config,
+            hash_index,
+            history,
+            ..
+        } = &mut *guard;
+        mover::delete_duplicate_file(
+            entry_id.as_deref(),
+            &file_name,
+            config,
+            hash_index,
+            history,
+        )?;
+        guard.persist_runtime()?;
         (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
@@ -1147,7 +1589,7 @@ fn set_autostart(
     res.map_err(|e| AppError::Io(format!("Unable to update Windows startup setting: {e}")))?;
 
     let (snap, mui) = {
-        let guard = lock_state(&state)?;
+        let mut guard = lock_state(&state)?;
         (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
@@ -1155,8 +1597,20 @@ fn set_autostart(
 }
 
 #[tauri::command]
-fn scan_now(app: AppHandle) -> AppResult<AppSnapshot> {
-    run_scan(&app)
+fn scan_now(app: AppHandle) -> AppResult<ScanProgress> {
+    start_background_scan(&app, "watched")
+}
+
+#[tauri::command]
+fn rescan_not_sure(app: AppHandle) -> AppResult<ScanProgress> {
+    start_background_scan(&app, "not_sure")
+}
+
+#[tauri::command]
+fn cancel_scan(state: State<'_, ManagedState>) -> AppResult<()> {
+    let guard = lock_state(&state)?;
+    guard.scan_cancel.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
 fn default_paths(app: &AppHandle) -> (Vec<PathBuf>, PathBuf, PathBuf) {
@@ -1247,6 +1701,7 @@ fn build_tray(
 
 fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
     thread::spawn(move || {
+        set_below_normal_thread_priority();
         while let Ok(path) = rx.recv() {
             match watcher::wait_until_stable(&path, 8, Duration::from_millis(250)) {
                 Ok(()) => {}
@@ -1256,6 +1711,46 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                     continue;
                 }
             }
+
+            let rules_opt = {
+                let managed = app.state::<ManagedState>();
+                let Ok(guard) = managed.0.lock() else {
+                    let _ = app.emit(
+                        "snapshelf://error",
+                        AppError::StateLock("Internal state lock poisoned".to_string()),
+                    );
+                    continue;
+                };
+                if guard.config.paused {
+                    None
+                } else {
+                    Some(guard.config.rules.clone())
+                }
+            };
+            let Some(rules) = rules_opt else {
+                continue;
+            };
+
+            if !path.is_file() || watcher::should_ignore_file(&path) {
+                continue;
+            }
+            let hash_opt = match sha256_file_bounded(&path, MAX_HASH_BYTES) {
+                Ok(h) => h,
+                Err(err) => {
+                    let _ = app.emit("snapshelf://error", err);
+                    continue;
+                }
+            };
+            let needs_content = matches!(
+                classifier::classify_file(&path, &rules, None),
+                classifier::ClassifyOutcome::NotSure { .. }
+            );
+            let extracted = if needs_content {
+                extractor::extract_text_for_file(&path)
+            } else {
+                None
+            };
+
             let result = {
                 let managed = app.state::<ManagedState>();
                 let Ok(mut guard) = managed.0.lock() else {
@@ -1274,9 +1769,14 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                     history,
                     ..
                 } = &mut *guard;
-                match mover::process_file_with(&path, config, hash_index, history, || {
-                    extractor::extract_text_for_file(&path)
-                }) {
+                match mover::process_watched_prepared_with(
+                    &path,
+                    config,
+                    hash_index,
+                    history,
+                    hash_opt,
+                    || extracted,
+                ) {
                     Ok(Some(entry)) => {
                         if let Err(err) = guard.persist_runtime() {
                             let _ = app.emit("snapshelf://error", err);
@@ -1837,6 +2337,11 @@ pub fn run() {
                 None
             };
 
+            let initial_not_sure = list_files_in_dir(&config.not_sure_dir());
+            let initial_dups = list_files_in_dir(&config.duplicates_dir());
+            let (_, initial_pending_review) =
+                reconcile_disk_entries(&history.entries, &initial_not_sure, &initial_dups);
+
             app.manage(ManagedState(Mutex::new(CoreState {
                 config_path,
                 hash_index_path,
@@ -1850,6 +2355,10 @@ pub fn run() {
                 shortcut_status,
                 mascot_rt: MascotRuntime::default(),
                 drop_in_flight: Arc::new(AtomicBool::new(false)),
+                scan_in_flight: Arc::new(AtomicBool::new(false)),
+                scan_cancel: Arc::new(AtomicBool::new(false)),
+                dry_run_seen: Vec::new(),
+                cached_pending_review: initial_pending_review,
             })));
 
             if let Err(err) = create_companion_windows(&handle) {
@@ -1884,6 +2393,8 @@ pub fn run() {
             create_subject_folder,
             undo_move,
             assign_not_sure_file,
+            assign_duplicate_file,
+            delete_duplicate_file,
             set_destination_root,
             add_watched_dir,
             remove_watched_dir,
@@ -1891,8 +2402,61 @@ pub fn run() {
             suggest_keyword,
             set_shortcut_enabled,
             set_autostart,
-            scan_now
+            scan_now,
+            rescan_not_sure,
+            cancel_scan
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconcile_disk_entries_deduplicates_tracked_and_counts_untracked_files() {
+        let tracked = HistoryEntry {
+            id: "evt-1".into(),
+            timestamp_ms: 1000,
+            file_name: "known.png".into(),
+            source_path: PathBuf::from(r"C:\Downloads\known.png"),
+            destination_path: PathBuf::from(r"C:\Lib\Not sure\known.png"),
+            sha256: "abc".into(),
+            status: ActionStatus::NeedsReview,
+            reason: "no rule matched".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+        };
+        let disk_ns = vec![
+            DiskFileItem {
+                file_name: "known.png".into(),
+                path: PathBuf::from(r"C:\lib\Not sure\KNOWN.PNG"),
+                modified_ms: 900,
+            },
+            DiskFileItem {
+                file_name: "orphan.pdf".into(),
+                path: PathBuf::from(r"C:\Lib\Not sure\orphan.pdf"),
+                modified_ms: 800,
+            },
+        ];
+        let disk_dup = vec![DiskFileItem {
+            file_name: "copy.pdf".into(),
+            path: PathBuf::from(r"C:\Lib\_Duplicates\copy.pdf"),
+            modified_ms: 700,
+        }];
+
+        let (combined, pending) = reconcile_disk_entries(&[tracked], &disk_ns, &disk_dup);
+        assert_eq!(pending, 2);
+        assert_eq!(combined.len(), 3);
+        assert_eq!(combined[0].id, "evt-1");
+        assert!(!combined[0].from_disk);
+        assert_eq!(combined[1].id, "disk-review-orphan.pdf");
+        assert!(combined[1].from_disk);
+        assert_eq!(combined[2].id, "disk-dup-copy.pdf");
+        assert!(combined[2].from_disk);
+    }
 }

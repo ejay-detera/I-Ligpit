@@ -19,6 +19,7 @@ import {
   AppSnapshot,
   DropBatchSummary,
   formatIpcError,
+  ScanProgress,
 } from "../types";
 import "../App.css";
 import "./popover.css";
@@ -70,6 +71,7 @@ export default function PopoverApp() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [batchNote, setBatchNote] = useState<string | null>(null);
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const snapshotRef = useRef<AppSnapshot | null>(null);
 
@@ -97,6 +99,9 @@ export default function PopoverApp() {
       listen<DropBatchSummary>("snapshelf://drop-batch-result", (e) => {
         setBatchNote(formatBatchSummary(e.payload));
       }),
+      listen<ScanProgress>("snapshelf://scan-progress", (e) => {
+        setScanProgress(e.payload);
+      }),
     ];
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -108,7 +113,7 @@ export default function PopoverApp() {
         const tag = (document.activeElement?.tagName ?? "").toLowerCase();
         if (tag === "input" || tag === "textarea" || tag === "select") return;
         const latest = snapshotRef.current?.history.find(
-          (item) => !item.undone && item.status !== "dry_run",
+          (item) => !item.undone && !item.from_disk && item.status !== "dry_run",
         );
         if (!latest) return;
         e.preventDefault();
@@ -141,6 +146,18 @@ export default function PopoverApp() {
       setBusy(null);
     }
   }
+
+  async function triggerScan() {
+    setError(null);
+    try {
+      const progress = await invoke<ScanProgress>("scan_now");
+      setScanProgress(progress);
+    } catch (err) {
+      setError(formatIpcError(err));
+    }
+  }
+
+  const isScanning = Boolean(scanProgress?.active);
 
   const openFullApp = (view?: string) => {
     void invoke("open_main_window", { view: view ?? null }).catch((err) => {
@@ -190,8 +207,8 @@ export default function PopoverApp() {
               className="icon-chip"
               title="Scan now"
               aria-label="Scan watched folders now"
-              disabled={!snapshot || snapshot.config.paused || busy === "scan"}
-              onClick={() => void runAction("scan", () => invoke<AppSnapshot>("scan_now"))}
+              disabled={!snapshot || snapshot.config.paused || isScanning}
+              onClick={() => void triggerScan()}
             >
               <IconRefresh />
             </button>
@@ -212,6 +229,35 @@ export default function PopoverApp() {
             </button>
           </div>
         </header>
+
+        {scanProgress?.active && (
+          <div className="popover-alert popover-alert-info" role="status">
+            <span>
+              Scanning{" "}
+              {scanProgress.total > 0
+                ? `${scanProgress.current}/${scanProgress.total}`
+                : "..."}
+            </span>
+            <button
+              type="button"
+              className="popover-text-btn"
+              onClick={() => void invoke("cancel_scan").catch(() => {})}
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {scanProgress && scanProgress.done && !scanProgress.active && scanProgress.remaining > 0 && (
+          <button
+            type="button"
+            className="popover-alert popover-alert-info"
+            onClick={() => void triggerScan()}
+          >
+            <span>{scanProgress.remaining} more files queued</span>
+            <span className="popover-alert-cta">Scan next 50</span>
+          </button>
+        )}
 
         {snapshot && snapshot.pending_review_count > 0 && (
           <button
@@ -305,7 +351,7 @@ export default function PopoverApp() {
           ) : (
             <div className="popover-list">
               {recent.map((entry) => {
-                const canUndo = !entry.undone && entry.status !== "dry_run";
+                const canUndo = !entry.undone && !entry.from_disk && entry.status !== "dry_run";
                 return (
                   <div key={entry.id} className="popover-row">
                     <div className="popover-row-main">

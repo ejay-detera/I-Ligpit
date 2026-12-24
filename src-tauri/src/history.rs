@@ -28,6 +28,12 @@ pub struct HistoryEntry {
     pub undone: bool,
     #[serde(default)]
     pub user_dropped: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub from_disk: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -57,6 +63,10 @@ impl HistoryStore {
             .iter_mut()
             .find(|e| e.id == id)
             .ok_or_else(|| AppError::HistoryEntryNotFound(format!("History entry '{id}' not found")))
+    }
+
+    pub fn remove_by_id(&mut self, id: &str) {
+        self.entries.retain(|e| e.id != id);
     }
 
     pub fn pending_review_count(&self) -> usize {
@@ -90,6 +100,7 @@ mod tests {
             duplicate_of: None,
             undone: false,
             user_dropped: false,
+            from_disk: false,
         });
         assert_eq!(store.pending_review_count(), 1);
         store.save(&file).unwrap();
