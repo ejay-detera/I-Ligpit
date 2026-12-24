@@ -112,6 +112,8 @@ pub struct AppConfig {
     pub mascot: MascotConfig,
     #[serde(default)]
     pub first_run_completed: bool,
+    #[serde(default = "default_true")]
+    pub shortcut_enabled: bool,
 }
 
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
@@ -178,6 +180,7 @@ impl AppConfig {
             rules: starter_presets(),
             mascot: MascotConfig::default(),
             first_run_completed: false,
+            shortcut_enabled: true,
         }
     }
 
@@ -234,6 +237,95 @@ impl AppConfig {
             .ok_or_else(|| AppError::RuleNotFound(format!("Rule '{}' not found", updated.id)))?;
         *slot = updated.clone();
         Ok(updated)
+    }
+
+    pub fn add_watched_dir(&mut self, dir: &Path) -> AppResult<PathBuf> {
+        if !dir.is_dir() {
+            return Err(AppError::FileNotFound(format!(
+                "Folder does not exist: {}",
+                dir.display()
+            )));
+        }
+        let canon = crate::mover::clean_path(
+            fs::canonicalize(dir).map_err(|e| AppError::io("canonicalize watched folder", e))?,
+        );
+        if crate::mover::is_protected_system_path(&canon) {
+            return Err(AppError::PathEscape(format!(
+                "Refused protected system folder: {}",
+                canon.display()
+            )));
+        }
+        if let Ok(dest_canon) = fs::canonicalize(&self.destination_root).map(crate::mover::clean_path)
+            && (canon.starts_with(&dest_canon) || dest_canon.starts_with(&canon))
+        {
+            return Err(AppError::InvalidFolderName(
+                "Cannot watch the SnapShelf destination folder or a folder containing it".to_string(),
+            ));
+        }
+        let already_exists = self.watched_dirs.iter().any(|existing| {
+            let ex_canon = fs::canonicalize(existing)
+                .map(crate::mover::clean_path)
+                .unwrap_or_else(|_| existing.clone());
+            ex_canon == canon
+        });
+        if already_exists {
+            return Err(AppError::DuplicateRule(format!(
+                "Already watching '{}'",
+                canon.display()
+            )));
+        }
+        self.watched_dirs.push(canon.clone());
+        Ok(canon)
+    }
+
+    pub fn remove_watched_dir(&mut self, dir: &Path) -> AppResult<()> {
+        let target_canon = fs::canonicalize(dir)
+            .map(crate::mover::clean_path)
+            .unwrap_or_else(|_| dir.to_path_buf());
+        let before = self.watched_dirs.len();
+        self.watched_dirs.retain(|existing| {
+            let ex_canon = fs::canonicalize(existing)
+                .map(crate::mover::clean_path)
+                .unwrap_or_else(|_| existing.clone());
+            ex_canon != target_canon && existing != dir
+        });
+        if self.watched_dirs.len() == before {
+            return Err(AppError::FileNotFound(format!(
+                "Folder '{}' is not in watched list",
+                dir.display()
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn learn_keyword_for_folder(&mut self, folder: &str, raw_keyword: &str) -> AppResult<bool> {
+        let clean_folder = validate_folder_name(folder)?;
+        let kw = raw_keyword.trim().to_lowercase();
+        if kw.len() < 2 {
+            return Ok(false);
+        }
+        if let Some(rule) = self
+            .rules
+            .iter_mut()
+            .find(|r| r.folder.eq_ignore_ascii_case(&clean_folder))
+        {
+            if rule.keywords.iter().any(|k| k.trim().eq_ignore_ascii_case(&kw)) {
+                return Ok(false);
+            }
+            rule.keywords.push(kw);
+            rule.enabled = true;
+            return Ok(true);
+        }
+        let new_rule = SubjectRule {
+            id: format!("rule-learned-{}-{}", now_unix_ms(), self.rules.len() + 1),
+            name: clean_folder.clone(),
+            folder: clean_folder,
+            keywords: vec![kw],
+            extensions: Vec::new(),
+            enabled: true,
+        };
+        self.rules.push(new_rule);
+        Ok(true)
     }
 
     pub fn delete_rule(&mut self, rule_id: &str) -> AppResult<()> {
@@ -295,6 +387,21 @@ impl AppConfig {
         names.sort_by_key(|n| n.to_lowercase());
         Ok(names)
     }
+}
+
+pub fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        let canon = fs::canonicalize(&path)
+            .map(crate::mover::clean_path)
+            .unwrap_or_else(|_| path.clone());
+        if !seen.contains(&canon) {
+            seen.push(canon.clone());
+            out.push(canon);
+        }
+    }
+    out
 }
 
 pub fn validate_folder_name(raw: &str) -> AppResult<String> {
@@ -496,5 +603,46 @@ mod tests {
         assert!(!migrate_legacy_mascot_config(&mut cfg));
         assert_eq!(cfg.mascot.mode, MascotMode::Stand);
         assert_eq!(cfg.mascot.peek_edge, PeekEdge::Left);
+    }
+
+    #[test]
+    fn watched_dir_validation_rejects_system_dest_missing_and_duplicates() {
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("SnapShelf");
+        let sub_dest = dest.join("School");
+        let valid = tmp.path().join("ExtraDownloads");
+        fs::create_dir_all(&sub_dest).unwrap();
+        fs::create_dir_all(&valid).unwrap();
+
+        let mut cfg = AppConfig::with_defaults(vec![], dest.clone());
+        assert!(cfg.add_watched_dir(Path::new(r"C:\Windows")).is_err());
+        assert!(cfg.add_watched_dir(&dest).is_err());
+        assert!(cfg.add_watched_dir(&sub_dest).is_err());
+        assert!(cfg.add_watched_dir(&tmp.path().join("does-not-exist")).is_err());
+
+        let added = cfg.add_watched_dir(&valid).unwrap();
+        assert_eq!(cfg.watched_dirs.len(), 1);
+        assert!(matches!(cfg.add_watched_dir(&valid), Err(AppError::DuplicateRule(_))));
+        assert_eq!(dedup_paths(vec![valid.clone(), added.clone()]).len(), 1);
+
+        cfg.remove_watched_dir(&valid).unwrap();
+        assert!(cfg.watched_dirs.is_empty());
+        assert!(matches!(cfg.remove_watched_dir(&valid), Err(AppError::FileNotFound(_))));
+    }
+
+    #[test]
+    fn learn_keyword_deduplicates_and_creates_rule_for_new_folder() {
+        let tmp = tempdir().unwrap();
+        let mut cfg = AppConfig::with_defaults(vec![], tmp.path().join("SnapShelf"));
+
+        assert!(!cfg.learn_keyword_for_folder("School", " ").unwrap());
+        assert!(!cfg.learn_keyword_for_folder("School", "a").unwrap());
+        assert!(!cfg.learn_keyword_for_folder("School", "LECTURE").unwrap());
+        assert!(cfg.learn_keyword_for_folder("School", "handouts-v2").unwrap());
+        assert!(!cfg.learn_keyword_for_folder("School", "handouts-v2").unwrap());
+
+        assert!(cfg.learn_keyword_for_folder("CS-204", "cs204").unwrap());
+        let created = cfg.rules.iter().find(|r| r.folder == "CS-204").unwrap();
+        assert_eq!(created.keywords, vec!["cs204"]);
     }
 }

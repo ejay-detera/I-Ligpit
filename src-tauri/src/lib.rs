@@ -8,9 +8,10 @@ pub mod mascot;
 pub mod mover;
 pub mod watcher;
 
+use classifier::RulePreviewResult;
 use config::{
-    migrate_legacy_mascot_config, now_unix_ms, read_json_or_default, write_json_atomic, AppConfig,
-    MascotMode, MascotPosition, PeekEdge, SubjectRule,
+    dedup_paths, migrate_legacy_mascot_config, now_unix_ms, read_json_or_default,
+    write_json_atomic, AppConfig, MascotMode, MascotPosition, PeekEdge, SubjectRule,
 };
 use duplicates::HashIndex;
 use error::{AppError, AppResult};
@@ -36,7 +37,15 @@ use tauri::{
     AppHandle, DragDropEvent, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
     WebviewWindowBuilder, WindowEvent, Wry,
 };
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartExt};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
+
+const GLOBAL_SHORTCUT_LABEL: &str = "Alt+Shift+S";
+
+fn default_global_shortcut() -> Shortcut {
+    Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyS)
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppSnapshot {
@@ -44,6 +53,9 @@ pub struct AppSnapshot {
     pub subject_folders: Vec<String>,
     pub history: Vec<HistoryEntry>,
     pub pending_review_count: usize,
+    pub shortcut_label: String,
+    pub shortcut_status: Option<String>,
+    pub autostart_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -136,7 +148,9 @@ struct CoreState {
     hash_index: HashIndex,
     history: HistoryStore,
     _watcher: Option<RecommendedWatcher>,
+    watcher_tx: mpsc::Sender<PathBuf>,
     tray: Option<TrayControls>,
+    shortcut_status: Option<String>,
     mascot_rt: MascotRuntime,
     drop_in_flight: Arc<AtomicBool>,
 }
@@ -144,13 +158,28 @@ struct CoreState {
 pub struct ManagedState(Mutex<CoreState>);
 
 impl CoreState {
-    fn snapshot(&self) -> AppResult<AppSnapshot> {
+    fn snapshot(&self, app: &AppHandle) -> AppResult<AppSnapshot> {
+        let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
         Ok(AppSnapshot {
             config: self.config.clone(),
             subject_folders: self.config.list_subject_folders()?,
             history: self.history.entries.clone(),
             pending_review_count: self.history.pending_review_count(),
+            shortcut_label: GLOBAL_SHORTCUT_LABEL.to_string(),
+            shortcut_status: self.shortcut_status.clone(),
+            autostart_enabled,
         })
+    }
+
+    fn reload_watcher(&mut self) -> Option<AppError> {
+        self._watcher = None;
+        match watcher::start_watcher(&self.config.watched_dirs, self.watcher_tx.clone()) {
+            Ok(w) => {
+                self._watcher = Some(w);
+                None
+            }
+            Err(err) => Some(err),
+        }
     }
 
     fn mascot_ui_state(&self) -> MascotUiState {
@@ -388,7 +417,7 @@ fn run_scan(app: &AppHandle) -> AppResult<AppSnapshot> {
         .lock()
         .map_err(|_| AppError::StateLock("Internal state lock poisoned".to_string()))?;
     if guard.config.paused {
-        return guard.snapshot();
+        return guard.snapshot(app);
     }
     let watched = guard.config.watched_dirs.clone();
     let mut new_entries = Vec::new();
@@ -420,7 +449,7 @@ fn run_scan(app: &AppHandle) -> AppResult<AppSnapshot> {
             }
         }
     }
-    let snap = guard.snapshot()?;
+    let snap = guard.snapshot(app)?;
     let mascot_ui = guard.mascot_ui_state();
     drop(guard);
     broadcast_state(app, &snap, &mascot_ui);
@@ -508,7 +537,7 @@ fn run_drop_batch(app: AppHandle, raw_paths: Vec<PathBuf>) {
                 {
                     persist_err = Some(err);
                 }
-                snap_out = guard.snapshot().ok();
+                snap_out = guard.snapshot(&app).ok();
                 mascot_ui_out = Some(guard.mascot_ui_state());
             }
         }
@@ -605,7 +634,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                         let _ = app.emit("snapshelf://error", err);
                     }
                     guard.sync_tray();
-                    guard.snapshot().ok().map(|s| (s, guard.mascot_ui_state()))
+                    guard.snapshot(app).ok().map(|s| (s, guard.mascot_ui_state()))
                 })
             };
             if let Some((snap, mui)) = result {
@@ -621,7 +650,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                         let _ = app.emit("snapshelf://error", err);
                     }
                     guard.sync_tray();
-                    guard.snapshot().ok().map(|s| (s, guard.mascot_ui_state()))
+                    guard.snapshot(app).ok().map(|s| (s, guard.mascot_ui_state()))
                 })
             };
             if let Some((snap, mui)) = result {
@@ -641,7 +670,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                         let _ = app.emit("snapshelf://error", err);
                     }
                     guard.sync_tray();
-                    guard.snapshot().ok().map(|s| (s, guard.mascot_ui_state()))
+                    guard.snapshot(app).ok().map(|s| (s, guard.mascot_ui_state()))
                 })
             };
             hide_popover_window(app);
@@ -668,7 +697,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                     if let Err(err) = guard.persist_config() {
                         let _ = app.emit("snapshelf://error", err);
                     }
-                    guard.snapshot().ok().map(|s| (s, guard.mascot_ui_state()))
+                    guard.snapshot(app).ok().map(|s| (s, guard.mascot_ui_state()))
                 })
             };
             sync_mascot_visibility_and_pos(app);
@@ -682,8 +711,8 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
 }
 
 #[tauri::command]
-fn get_state(state: State<'_, ManagedState>) -> AppResult<AppSnapshot> {
-    lock_state(&state)?.snapshot()
+fn get_state(app: AppHandle, state: State<'_, ManagedState>) -> AppResult<AppSnapshot> {
+    lock_state(&state)?.snapshot(&app)
 }
 
 #[tauri::command]
@@ -702,7 +731,7 @@ fn set_dry_run(
         guard.config.dry_run = enabled;
         guard.persist_config()?;
         guard.sync_tray();
-        (guard.snapshot()?, guard.mascot_ui_state())
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
     Ok(snap)
@@ -719,7 +748,7 @@ fn set_paused(
         guard.config.paused = paused;
         guard.persist_config()?;
         guard.sync_tray();
-        (guard.snapshot()?, guard.mascot_ui_state())
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
     Ok(snap)
@@ -760,7 +789,7 @@ fn set_mascot_settings(
         }
         guard.persist_config()?;
         guard.sync_tray();
-        (guard.snapshot()?, guard.mascot_ui_state())
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     if !mui.enabled {
         hide_popover_window(&app);
@@ -811,7 +840,7 @@ fn undock_mascot_internal(app: &AppHandle) {
             if let Err(err) = guard.persist_config() {
                 let _ = app.emit("snapshelf://error", err);
             }
-            guard.snapshot().ok().map(|s| (s, guard.mascot_ui_state()))
+            guard.snapshot(app).ok().map(|s| (s, guard.mascot_ui_state()))
         })
     };
     hide_popover_window(app);
@@ -899,7 +928,7 @@ fn add_rule(
         let added = guard.config.add_rule(rule)?;
         guard.config.create_subject_folder(&added.folder)?;
         guard.persist_config()?;
-        (guard.snapshot()?, guard.mascot_ui_state())
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
     Ok(snap)
@@ -916,7 +945,7 @@ fn update_rule(
         let updated = guard.config.update_rule(rule)?;
         guard.config.create_subject_folder(&updated.folder)?;
         guard.persist_config()?;
-        (guard.snapshot()?, guard.mascot_ui_state())
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
     Ok(snap)
@@ -932,7 +961,7 @@ fn delete_rule(
         let mut guard = lock_state(&state)?;
         guard.config.delete_rule(&rule_id)?;
         guard.persist_config()?;
-        (guard.snapshot()?, guard.mascot_ui_state())
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
     Ok(snap)
@@ -947,7 +976,7 @@ fn create_subject_folder(
     let (snap, mui) = {
         let guard = lock_state(&state)?;
         guard.config.create_subject_folder(&name)?;
-        (guard.snapshot()?, guard.mascot_ui_state())
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
     Ok(snap)
@@ -969,7 +998,7 @@ fn undo_move(
         } = &mut *guard;
         mover::undo_entry(&entry_id, config, hash_index, history)?;
         guard.persist_runtime()?;
-        (guard.snapshot()?, guard.mascot_ui_state())
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
     Ok(snap)
@@ -979,6 +1008,7 @@ fn undo_move(
 fn assign_not_sure_file(
     entry_id: String,
     folder_name: String,
+    learn_keyword: Option<String>,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
@@ -992,7 +1022,117 @@ fn assign_not_sure_file(
         } = &mut *guard;
         mover::assign_not_sure_file(&entry_id, &folder_name, config, hash_index, history)?;
         guard.persist_runtime()?;
-        (guard.snapshot()?, guard.mascot_ui_state())
+        if let Some(kw) = learn_keyword.as_deref()
+            && guard.config.learn_keyword_for_folder(&folder_name, kw)?
+        {
+            guard.persist_config()?;
+        }
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn add_watched_dir(
+    path: String,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    let (snap, mui, watch_err) = {
+        let mut guard = lock_state(&state)?;
+        guard.config.add_watched_dir(std::path::Path::new(&path))?;
+        guard.persist_config()?;
+        let err = guard.reload_watcher();
+        (guard.snapshot(&app)?, guard.mascot_ui_state(), err)
+    };
+    if let Some(err) = watch_err {
+        let _ = app.emit("snapshelf://error", err);
+    }
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn remove_watched_dir(
+    path: String,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    let (snap, mui, watch_err) = {
+        let mut guard = lock_state(&state)?;
+        guard.config.remove_watched_dir(std::path::Path::new(&path))?;
+        guard.persist_config()?;
+        let err = guard.reload_watcher();
+        (guard.snapshot(&app)?, guard.mascot_ui_state(), err)
+    };
+    if let Some(err) = watch_err {
+        let _ = app.emit("snapshelf://error", err);
+    }
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn preview_rule_match(
+    sample_filename: String,
+    state: State<'_, ManagedState>,
+) -> AppResult<RulePreviewResult> {
+    let guard = lock_state(&state)?;
+    Ok(classifier::preview_rule_match(&sample_filename, &guard.config.rules))
+}
+
+#[tauri::command]
+fn suggest_keyword(file_name: String) -> Option<String> {
+    classifier::suggest_keyword_from_filename(&file_name)
+}
+
+#[tauri::command]
+fn set_shortcut_enabled(
+    enabled: bool,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    let shortcut = default_global_shortcut();
+    let status = if enabled {
+        match app.global_shortcut().register(shortcut) {
+            Ok(()) => None,
+            Err(err) => Some(format!(
+                "Could not register {GLOBAL_SHORTCUT_LABEL} (may be used by another app): {err}"
+            )),
+        }
+    } else {
+        let _ = app.global_shortcut().unregister(shortcut);
+        None
+    };
+
+    let (snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        guard.config.shortcut_enabled = enabled;
+        guard.shortcut_status = status;
+        guard.persist_config()?;
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn set_autostart(
+    enabled: bool,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    let res = if enabled {
+        app.autolaunch().enable()
+    } else {
+        app.autolaunch().disable()
+    };
+    res.map_err(|e| AppError::Io(format!("Unable to update Windows startup setting: {e}")))?;
+
+    let (snap, mui) = {
+        let guard = lock_state(&state)?;
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
     Ok(snap)
@@ -1014,11 +1154,17 @@ fn default_paths(app: &AppHandle) -> (Vec<PathBuf>, PathBuf, PathBuf) {
             watched.push(shots);
         }
     }
-    let dest = app
-        .path()
-        .document_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("SnapShelf");
+    for env_key in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+        if let Some(od) = std::env::var_os(env_key) {
+            let shots = PathBuf::from(od).join("Pictures").join("Screenshots");
+            if shots.is_dir() {
+                watched.push(shots);
+            }
+        }
+    }
+    let watched = dedup_paths(watched);
+    let docs = app.path().document_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let dest = docs.join("SnapShelf Library");
     let data_dir = app
         .path()
         .app_data_dir()
@@ -1120,7 +1266,7 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                             let _ = app.emit("snapshelf://error", err);
                         }
                         guard
-                            .snapshot()
+                            .snapshot(&app)
                             .ok()
                             .map(|s| (entry, s, guard.mascot_ui_state()))
                     }
@@ -1543,6 +1689,20 @@ fn create_companion_windows(app: &AppHandle) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec![]),
+        ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        toggle_popover_internal(app);
+                    }
+                })
+                .build(),
+        )
         .on_window_event(|window, event| {
             let label = window.label();
             let app = window.app_handle();
@@ -1642,12 +1802,23 @@ pub fn run() {
             )
             .ok();
             let (tx, rx) = mpsc::channel();
-            let active_watcher = match watcher::start_watcher(&config.watched_dirs, tx) {
+            let active_watcher = match watcher::start_watcher(&config.watched_dirs, tx.clone()) {
                 Ok(w) => Some(w),
                 Err(err) => {
                     let _ = handle.emit("snapshelf://error", err);
                     None
                 }
+            };
+
+            let shortcut_status = if config.shortcut_enabled {
+                match handle.global_shortcut().register(default_global_shortcut()) {
+                    Ok(()) => None,
+                    Err(err) => Some(format!(
+                        "Could not register {GLOBAL_SHORTCUT_LABEL} (may be used by another app): {err}"
+                    )),
+                }
+            } else {
+                None
             };
 
             app.manage(ManagedState(Mutex::new(CoreState {
@@ -1658,7 +1829,9 @@ pub fn run() {
                 hash_index,
                 history,
                 _watcher: active_watcher,
+                watcher_tx: tx,
                 tray,
+                shortcut_status,
                 mascot_rt: MascotRuntime::default(),
                 drop_in_flight: Arc::new(AtomicBool::new(false)),
             })));
@@ -1695,6 +1868,12 @@ pub fn run() {
             create_subject_folder,
             undo_move,
             assign_not_sure_file,
+            add_watched_dir,
+            remove_watched_dir,
+            preview_rule_match,
+            suggest_keyword,
+            set_shortcut_enabled,
+            set_autostart,
             scan_now
         ])
         .run(tauri::generate_context!())

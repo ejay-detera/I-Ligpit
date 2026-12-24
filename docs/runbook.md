@@ -47,6 +47,6 @@ pnpm tauri build
 
 | # | Item | Impact | Owner | Status |
 |---|---|---|---|---|
-| 1 | Phase 1–3 complete (engine, PDF/OCR, Operate UI, system tray); live Windows soak + autostart + installer bundling pending | Phase 4 (Windows `msi`/`nsis` installer + autostart + dogfood soak) remaining | ejay-detera | Open |
-| 2 | `src-tauri/tauri.conf.json` has `targets: "all"` while v1 targets Windows | Narrow bundle targets to Windows installer (`msi`/`nsis`) in Phase 4 | ejay-detera | Open |
+| 1 | Phase 1–3, Snappy 3D companion (`PR #4`), and Daily-Driver Power Pack (`Settings`, Watched Folders, Learning Loop, Rule Sandbox, `Alt+Shift+S`, `Ctrl+Z`, Autostart, Windows `nsis`/`msi` targets) complete | Live Windows soak + code-signing cert (`foundation.md` Q3) remaining | ejay-detera | Open |
+| 2 | `src-tauri/tauri.conf.json` narrowed to Windows targets `["nsis", "msi"]` | Verified via `pnpm tauri build` | ejay-detera | Resolved |
 | 3 | No remote GitHub origin connected yet | Push / PR CI workflows not active remotely until repo created | ejay-detera | Open |
