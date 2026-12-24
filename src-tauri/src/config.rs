@@ -239,6 +239,47 @@ impl AppConfig {
         Ok(updated)
     }
 
+    pub fn set_destination_root(&mut self, dir: &Path) -> AppResult<PathBuf> {
+        if !dir.is_dir() {
+            return Err(AppError::FileNotFound(format!(
+                "Folder does not exist: {}",
+                dir.display()
+            )));
+        }
+        let canon = crate::mover::clean_path(
+            fs::canonicalize(dir).map_err(|e| AppError::io("canonicalize library folder", e))?,
+        );
+        if crate::mover::is_protected_system_path(&canon) {
+            return Err(AppError::PathEscape(format!(
+                "Refused protected system folder: {}",
+                canon.display()
+            )));
+        }
+        if canon.join(".git").exists() {
+            return Err(AppError::InvalidFolderName(
+                "Cannot use a git repository as the SnapShelf sorted library".to_string(),
+            ));
+        }
+        let overlaps_watched = self.watched_dirs.iter().any(|watched| {
+            let w_canon = fs::canonicalize(watched)
+                .map(crate::mover::clean_path)
+                .unwrap_or_else(|_| watched.clone());
+            canon.starts_with(&w_canon) || w_canon.starts_with(&canon)
+        });
+        if overlaps_watched {
+            return Err(AppError::InvalidFolderName(
+                "Sorted library folder cannot be inside or contain a watched folder".to_string(),
+            ));
+        }
+        let prev = self.destination_root.clone();
+        self.destination_root = canon.clone();
+        if let Err(err) = self.ensure_system_dirs() {
+            self.destination_root = prev;
+            return Err(err);
+        }
+        Ok(canon)
+    }
+
     pub fn add_watched_dir(&mut self, dir: &Path) -> AppResult<PathBuf> {
         if !dir.is_dir() {
             return Err(AppError::FileNotFound(format!(
@@ -644,5 +685,29 @@ mod tests {
         assert!(cfg.learn_keyword_for_folder("CS-204", "cs204").unwrap());
         let created = cfg.rules.iter().find(|r| r.folder == "CS-204").unwrap();
         assert_eq!(created.keywords, vec!["cs204"]);
+    }
+
+    #[test]
+    fn set_destination_root_rejects_git_repo_watched_overlap_and_system_paths() {
+        let tmp = tempdir().unwrap();
+        let watched = tmp.path().join("Downloads");
+        let watched_sub = watched.join("Sub");
+        let repo = tmp.path().join("MyRepo");
+        let new_lib = tmp.path().join("SortedFiles");
+        fs::create_dir_all(&watched_sub).unwrap();
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(&new_lib).unwrap();
+
+        let mut cfg = AppConfig::with_defaults(vec![watched.clone()], tmp.path().join("SnapShelf"));
+        assert!(cfg.set_destination_root(Path::new(r"C:\Windows")).is_err());
+        assert!(cfg.set_destination_root(&tmp.path().join("missing")).is_err());
+        assert!(cfg.set_destination_root(&repo).is_err());
+        assert!(cfg.set_destination_root(&watched).is_err());
+        assert!(cfg.set_destination_root(&watched_sub).is_err());
+
+        let updated = cfg.set_destination_root(&new_lib).unwrap();
+        assert_eq!(updated, crate::mover::clean_path(fs::canonicalize(&new_lib).unwrap()));
+        assert!(cfg.not_sure_dir().is_dir());
+        assert!(cfg.duplicates_dir().is_dir());
     }
 }
