@@ -22,3 +22,9 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Local SnapShelf sorted output (if destination_root coincides with repo on case-insensitive Windows)
+/Not sure/
+/School/
+/Screenshots/
+/_Duplicates/

@@ -20,7 +20,7 @@ if (mode !== 'template' && mode !== 'project') {
 }
 
 const MAX_AGENTS_LINES = 150;
-const IGNORE_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build']);
+const IGNORE_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'Not sure', 'School', 'Screenshots', '_Duplicates']);
 const TEMPLATE_ONLY = new Set(['README.md', 'CUSTOMIZING.md', 'tests/template-cases.md']);
 const PROJECT_TEMPLATE_SKIP = new Set(['docs/adr/ADR-0000-template.md']);
 const ROOT_MD_ALLOWLIST = new Set([

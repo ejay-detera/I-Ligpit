@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -71,6 +71,11 @@ export default function PopoverApp() {
   const [error, setError] = useState<string | null>(null);
   const [batchNote, setBatchNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const snapshotRef = useRef<AppSnapshot | null>(null);
+
+  useEffect(() => {
+    snapshotRef.current = snapshot;
+  }, [snapshot]);
 
   const loadState = useCallback(async () => {
     try {
@@ -97,6 +102,21 @@ export default function PopoverApp() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         void invoke("hide_popover").catch(() => {});
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        const tag = (document.activeElement?.tagName ?? "").toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select") return;
+        const latest = snapshotRef.current?.history.find(
+          (item) => !item.undone && item.status !== "dry_run",
+        );
+        if (!latest) return;
+        e.preventDefault();
+        void runAction(latest.id, async () => {
+          const snap = await invoke<AppSnapshot>("undo_move", { entryId: latest.id });
+          setBatchNote(`Restored "${latest.file_name}"`);
+          return snap;
+        });
       }
     };
     window.addEventListener("keydown", onKeyDown);

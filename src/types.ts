@@ -70,6 +70,13 @@ export interface SubjectRule {
   enabled: boolean;
 }
 
+export interface RulePreviewResult {
+  matched: boolean;
+  folder: string | null;
+  rule_name: string | null;
+  reason: string;
+}
+
 export interface AppConfig {
   watched_dirs: string[];
   destination_root: string;
@@ -78,6 +85,7 @@ export interface AppConfig {
   rules: SubjectRule[];
   mascot: MascotConfig;
   first_run_completed: boolean;
+  shortcut_enabled: boolean;
 }
 
 export interface HistoryEntry {
@@ -100,6 +108,9 @@ export interface AppSnapshot {
   subject_folders: string[];
   history: HistoryEntry[];
   pending_review_count: number;
+  shortcut_label: string;
+  shortcut_status: string | null;
+  autostart_enabled: boolean;
 }
 
 export interface AppErrorPayload {

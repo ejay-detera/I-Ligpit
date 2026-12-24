@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   BrandMark,
@@ -17,6 +18,8 @@ import {
   IconPlay,
   IconPlus,
   IconRefresh,
+  IconSearch,
+  IconSettings,
   IconSliders,
   IconTrash,
   IconUndo,
@@ -28,11 +31,12 @@ import {
   AppSnapshot,
   formatIpcError,
   HistoryEntry,
+  RulePreviewResult,
   SubjectRule,
 } from "./types";
 import "./App.css";
 
-type View = "activity" | "review" | "duplicates" | "rules";
+type View = "activity" | "review" | "duplicates" | "rules" | "settings";
 
 interface RuleDraft {
   id: string | null;
@@ -100,6 +104,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const [reviewNotice, setReviewNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -109,11 +114,22 @@ export default function App() {
 
   const [assignChoice, setAssignChoice] = useState<Record<string, string>>({});
   const [assignNewFolder, setAssignNewFolder] = useState<Record<string, string>>({});
+  const [assignLearnChecked, setAssignLearnChecked] = useState<Record<string, boolean>>({});
+  const [assignLearnKeyword, setAssignLearnKeyword] = useState<Record<string, string>>({});
   const [assignError, setAssignError] = useState<Record<string, string>>({});
+
+  const [sandboxName, setSandboxName] = useState("");
+  const [sandboxResult, setSandboxResult] = useState<RulePreviewResult | null>(null);
 
   const [draft, setDraft] = useState<RuleDraft>(EMPTY_DRAFT);
   const [ruleFormOpen, setRuleFormOpen] = useState(false);
   const [ruleError, setRuleError] = useState<string | null>(null);
+  const [watchedError, setWatchedError] = useState<string | null>(null);
+
+  const snapshotRef = useRef<AppSnapshot | null>(null);
+  useEffect(() => {
+    snapshotRef.current = snapshot;
+  }, [snapshot]);
 
   const loadState = useCallback(async () => {
     setLoading(true);
@@ -150,19 +166,84 @@ export default function App() {
     unlisteners.push(
       listen<string>("snapshelf://navigate-view", (event) => {
         const target = event.payload;
-        if (target === "activity" || target === "review" || target === "duplicates" || target === "rules") {
+        if (
+          target === "activity" ||
+          target === "review" ||
+          target === "duplicates" ||
+          target === "rules" ||
+          target === "settings"
+        ) {
           setView(target);
           if (target === "review") setReviewNotice(null);
         }
       }),
     );
 
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        const tag = (document.activeElement?.tagName ?? "").toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select") return;
+        const latest = snapshotRef.current?.history.find(
+          (item) => !item.undone && item.status !== "dry_run",
+        );
+        if (!latest) return;
+        e.preventDefault();
+        void (async () => {
+          setBusyId(latest.id);
+          setBannerError(null);
+          try {
+            const snap = await invoke<AppSnapshot>("undo_move", { entryId: latest.id });
+            setSnapshot(snap);
+            setInfoNotice(`Restored "${latest.file_name}"`);
+          } catch (err) {
+            setBannerError(formatIpcError(err));
+          } finally {
+            setBusyId(null);
+          }
+        })();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
     return () => {
+      window.removeEventListener("keydown", onKeyDown);
       for (const p of unlisteners) {
         void p.then((unlisten) => unlisten());
       }
     };
   }, [loadState]);
+
+  useEffect(() => {
+    if (!sandboxName.trim()) {
+      setSandboxResult(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void invoke<RulePreviewResult>("preview_rule_match", {
+        sampleFilename: sandboxName,
+      })
+        .then((res) => setSandboxResult(res))
+        .catch(() => setSandboxResult(null));
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [sandboxName, snapshot?.config.rules]);
+
+  useEffect(() => {
+    if (!snapshot) return;
+    const pending = snapshot.history.filter((e) => e.status === "needs_review" && !e.undone);
+    for (const entry of pending) {
+      if (assignLearnKeyword[entry.id] !== undefined) continue;
+      void invoke<string | null>("suggest_keyword", { fileName: entry.file_name })
+        .then((kw) => {
+          if (kw) {
+            setAssignLearnKeyword((prev) =>
+              prev[entry.id] !== undefined ? prev : { ...prev, [entry.id]: kw },
+            );
+          }
+        })
+        .catch(() => {});
+    }
+  }, [snapshot, assignLearnKeyword]);
 
   async function runCommand(id: string, fn: () => Promise<AppSnapshot>) {
     setBusyId(id);
@@ -237,9 +318,12 @@ export default function App() {
     });
     setBusyId(entry.id);
     try {
+      const wantsLearn = Boolean(assignLearnChecked[entry.id]);
+      const rawKw = (assignLearnKeyword[entry.id] ?? "").trim();
       const snap = await invoke<AppSnapshot>("assign_not_sure_file", {
         entryId: entry.id,
         folderName: target,
+        learnKeyword: wantsLearn && rawKw ? rawKw : null,
       });
       setSnapshot(snap);
       setAssignNewFolder((prev) => {
@@ -247,8 +331,45 @@ export default function App() {
         delete next[entry.id];
         return next;
       });
+      setAssignLearnChecked((prev) => {
+        const next = { ...prev };
+        delete next[entry.id];
+        return next;
+      });
     } catch (err) {
       setAssignError((prev) => ({ ...prev, [entry.id]: formatIpcError(err) }));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleAddWatchedFolder() {
+    setWatchedError(null);
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Choose a folder for SnapShelf to watch",
+      });
+      if (!picked || typeof picked !== "string") return;
+      setBusyId("add-watched");
+      const snap = await invoke<AppSnapshot>("add_watched_dir", { path: picked });
+      setSnapshot(snap);
+    } catch (err) {
+      setWatchedError(formatIpcError(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleRemoveWatchedFolder(path: string) {
+    setWatchedError(null);
+    setBusyId(`rm-${path}`);
+    try {
+      const snap = await invoke<AppSnapshot>("remove_watched_dir", { path });
+      setSnapshot(snap);
+    } catch (err) {
+      setWatchedError(formatIpcError(err));
     } finally {
       setBusyId(null);
     }
@@ -315,6 +436,10 @@ export default function App() {
       title: "Subject Rules",
       sub: "Starter presets (School and Screenshots) can be edited or deleted anytime.",
     },
+    settings: {
+      title: "Settings",
+      sub: "Manage watched folders, Snappy companion preferences, shortcuts, and Windows startup.",
+    },
   };
 
   return (
@@ -372,6 +497,17 @@ export default function App() {
             <span className="nav-item-label">
               <IconSliders />
               <span>Subject Rules</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-item ${view === "settings" ? "active" : ""}`}
+            onClick={() => setView("settings")}
+          >
+            <span className="nav-item-label">
+              <IconSettings />
+              <span>Settings</span>
             </span>
           </button>
         </nav>
@@ -506,6 +642,23 @@ export default function App() {
                 <IconClose />
               </button>
             </div>
+          </div>
+        )}
+
+        {infoNotice && (
+          <div className="banner banner-info" role="status">
+            <span className="banner-text">
+              <IconCheck />
+              <span>{infoNotice}</span>
+            </span>
+            <button
+              type="button"
+              className="btn btn-quiet"
+              aria-label="Dismiss notice"
+              onClick={() => setInfoNotice(null)}
+            >
+              <IconClose />
+            </button>
           </div>
         )}
 
@@ -696,6 +849,34 @@ export default function App() {
                           Move here
                         </button>
                       </div>
+                      <div className="learn-row">
+                        <label className="learn-check">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(assignLearnChecked[entry.id])}
+                            onChange={(e) =>
+                              setAssignLearnChecked((prev) => ({
+                                ...prev,
+                                [entry.id]: e.target.checked,
+                              }))
+                            }
+                          />
+                          <span>Also remember keyword</span>
+                        </label>
+                        <input
+                          className="input input-sm"
+                          aria-label={`Keyword to remember for ${entry.file_name}`}
+                          placeholder="e.g. cs204"
+                          value={assignLearnKeyword[entry.id] ?? ""}
+                          onChange={(e) =>
+                            setAssignLearnKeyword((prev) => ({
+                              ...prev,
+                              [entry.id]: e.target.value,
+                            }))
+                          }
+                        />
+                        <span className="field-hint">from filename only</span>
+                      </div>
                       {assignError[entry.id] && (
                         <p className="inline-error" role="alert">
                           {assignError[entry.id]}
@@ -796,6 +977,35 @@ export default function App() {
 
         {!loading && !loadError && snapshot && view === "rules" && (
           <div className="section-stack">
+            <section className="panel sandbox-card" aria-label="Rule test sandbox">
+              <div className="sandbox-row">
+                <IconSearch />
+                <label className="sr-only" htmlFor="rule-sandbox-input">
+                  Test a sample filename
+                </label>
+                <input
+                  id="rule-sandbox-input"
+                  className="input sandbox-input"
+                  placeholder="Test a filename (e.g. midterm_math_notes.pdf)"
+                  value={sandboxName}
+                  onChange={(e) => setSandboxName(e.target.value)}
+                />
+              </div>
+              {sandboxResult && (
+                <p className="sandbox-result" role="status">
+                  {sandboxResult.matched ? (
+                    <>
+                      <strong>→ {sandboxResult.folder}/</strong> ({sandboxResult.reason})
+                    </>
+                  ) : (
+                    <>
+                      <strong>→ {sandboxResult.folder ?? "Not sure"}</strong> ({sandboxResult.reason})
+                    </>
+                  )}
+                </p>
+              )}
+            </section>
+
             <section>
               <div className="section-header">
                 <h2>Rules ({snapshot.config.rules.length})</h2>
@@ -996,6 +1206,254 @@ export default function App() {
                     </p>
                   </div>
                 )}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {!loading && !loadError && snapshot && view === "settings" && (
+          <div className="section-stack">
+            <section>
+              <div className="section-header">
+                <h2>Watched folders</h2>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busyId === "add-watched"}
+                  onClick={() => void handleAddWatchedFolder()}
+                >
+                  <IconPlus />
+                  <span>Add folder</span>
+                </button>
+              </div>
+              <div className="panel">
+                {snapshot.config.watched_dirs.length === 0 ? (
+                  <div className="empty-state">
+                    <IconFolder />
+                    <h2>No watched folders</h2>
+                    <p>Add Downloads, Screenshots, or any folder you want SnapShelf to watch.</p>
+                  </div>
+                ) : (
+                  <div className="row-list">
+                    {snapshot.config.watched_dirs.map((dir) => (
+                      <div key={dir} className="row">
+                        <div className="row-main">
+                          <span className="mono-path">{dir}</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-quiet btn-danger"
+                          disabled={busyId === `rm-${dir}`}
+                          onClick={() => void handleRemoveWatchedFolder(dir)}
+                        >
+                          <IconTrash />
+                          <span>Remove</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {watchedError && (
+                  <div style={{ padding: "0 18px 14px" }}>
+                    <p className="inline-error" role="alert">
+                      {watchedError}
+                    </p>
+                  </div>
+                )}
+              </div>
+              <p className="field-hint" style={{ marginTop: 8 }}>
+                Organized files go to <span className="mono-path">{snapshot.config.destination_root}</span>
+              </p>
+            </section>
+
+            <section>
+              <div className="section-header">
+                <h2>Snappy companion</h2>
+              </div>
+              <div className="panel">
+                <div className="row">
+                  <div className="row-main">
+                    <label htmlFor="set-show-snappy" className="row-filename">
+                      Show Snappy
+                    </label>
+                    <span className="field-hint">
+                      Keep 3D Snappy on your taskbar floor or tucked as a side face tab.
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    id="set-show-snappy"
+                    checked={snapshot.config.mascot.enabled}
+                    disabled={busyId === "mascot-enabled"}
+                    onChange={(enabled) =>
+                      void runCommand("mascot-enabled", () =>
+                        invoke<AppSnapshot>("set_mascot_settings", { enabled }),
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="row">
+                  <div className="row-main">
+                    <label htmlFor="set-autowalk" className="row-filename">
+                      Auto-walk &amp; rest
+                    </label>
+                    <span className="field-hint">
+                      Walks gently along the taskbar floor and pauses to stand or sit.
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    id="set-autowalk"
+                    checked={snapshot.config.mascot.mode === "patrol"}
+                    disabled={busyId === "mascot-mode"}
+                    onChange={(checked) =>
+                      void runCommand("mascot-mode", () =>
+                        invoke<AppSnapshot>("set_mascot_settings", {
+                          mode: checked ? "patrol" : "stand",
+                        }),
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="row">
+                  <div className="row-main">
+                    <label htmlFor="set-fullscreen" className="row-filename">
+                      Auto-hide in fullscreen
+                    </label>
+                    <span className="field-hint">
+                      Tucks Snappy away during fullscreen videos, presentations, or games.
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    id="set-fullscreen"
+                    checked={snapshot.config.mascot.auto_hide_fullscreen}
+                    disabled={busyId === "mascot-fs"}
+                    onChange={(checked) =>
+                      void runCommand("mascot-fs", () =>
+                        invoke<AppSnapshot>("set_mascot_settings", {
+                          autoHideFullscreen: checked,
+                        }),
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="row">
+                  <div className="row-main">
+                    <label htmlFor="set-sound" className="row-filename">
+                      Subtle sound effects
+                    </label>
+                    <span className="field-hint">
+                      Soft synthesized pop and chime on drops and sorted moves (off by default).
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    id="set-sound"
+                    checked={snapshot.config.mascot.sound_enabled}
+                    disabled={busyId === "mascot-sound"}
+                    onChange={(checked) =>
+                      void runCommand("mascot-sound", () =>
+                        invoke<AppSnapshot>("set_mascot_settings", {
+                          soundEnabled: checked,
+                        }),
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="row">
+                  <div className="row-main">
+                    <label htmlFor="set-reduced" className="row-filename">
+                      Reduced motion
+                    </label>
+                    <span className="field-hint">
+                      Pauses walking and idle animations for calm stillness.
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    id="set-reduced"
+                    checked={snapshot.config.mascot.reduced_motion}
+                    disabled={busyId === "mascot-reduced"}
+                    onChange={(checked) =>
+                      void runCommand("mascot-reduced", () =>
+                        invoke<AppSnapshot>("set_mascot_settings", {
+                          reducedMotion: checked,
+                        }),
+                      )
+                    }
+                  />
+                </div>
+
+                {(snapshot.config.mascot.peek_edge === "left" ||
+                  snapshot.config.mascot.peek_edge === "right") && (
+                  <div className="row">
+                    <div className="row-main">
+                      <span className="row-filename">Snappy is peeking from the side</span>
+                      <span className="field-hint">Bring full 3D Snappy back onto the taskbar floor.</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void invoke("undock_mascot").catch((err) => setBannerError(formatIpcError(err)))}
+                    >
+                      Bring Snappy out
+                    </button>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <section>
+              <div className="section-header">
+                <h2>Shortcuts &amp; startup</h2>
+              </div>
+              <div className="panel">
+                <div className="row">
+                  <div className="row-main">
+                    <label htmlFor="set-shortcut" className="row-filename">
+                      Global shortcut ({snapshot.shortcut_label})
+                    </label>
+                    <span className="field-hint">
+                      Toggle Snappy&apos;s helper popover from anywhere. Press Ctrl+Z inside SnapShelf to undo the last move.
+                    </span>
+                    {snapshot.shortcut_status && (
+                      <p className="inline-error" role="alert" style={{ marginTop: 4 }}>
+                        {snapshot.shortcut_status}
+                      </p>
+                    )}
+                  </div>
+                  <ToggleSwitch
+                    id="set-shortcut"
+                    checked={snapshot.config.shortcut_enabled}
+                    disabled={busyId === "shortcut"}
+                    onChange={(enabled) =>
+                      void runCommand("shortcut", () =>
+                        invoke<AppSnapshot>("set_shortcut_enabled", { enabled }),
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="row">
+                  <div className="row-main">
+                    <label htmlFor="set-autostart" className="row-filename">
+                      Start with Windows
+                    </label>
+                    <span className="field-hint">
+                      Launches quietly with Snappy ready in the corner when you sign in.
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    id="set-autostart"
+                    checked={snapshot.autostart_enabled}
+                    disabled={busyId === "autostart"}
+                    onChange={(enabled) =>
+                      void runCommand("autostart", () =>
+                        invoke<AppSnapshot>("set_autostart", { enabled }),
+                      )
+                    }
+                  />
+                </div>
               </div>
             </section>
           </div>
