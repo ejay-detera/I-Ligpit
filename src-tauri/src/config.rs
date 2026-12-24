@@ -45,8 +45,12 @@ pub struct MascotPosition {
     pub y: i32,
 }
 
+pub const MASCOT_SCHEMA_VERSION: u8 = 1;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MascotConfig {
+    #[serde(default)]
+    pub schema_version: u8,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -70,6 +74,7 @@ fn default_true() -> bool {
 impl Default for MascotConfig {
     fn default() -> Self {
         Self {
+            schema_version: MASCOT_SCHEMA_VERSION,
             enabled: true,
             mode: MascotMode::Patrol,
             peek_edge: PeekEdge::None,
@@ -79,6 +84,21 @@ impl Default for MascotConfig {
             reduced_motion: false,
         }
     }
+}
+
+pub fn migrate_legacy_mascot_config(config: &mut AppConfig) -> bool {
+    if config.mascot.schema_version >= MASCOT_SCHEMA_VERSION {
+        if config.mascot.peek_edge == PeekEdge::Top {
+            config.mascot.peek_edge = PeekEdge::None;
+            return true;
+        }
+        return false;
+    }
+    config.mascot.schema_version = MASCOT_SCHEMA_VERSION;
+    config.mascot.mode = MascotMode::Patrol;
+    config.mascot.peek_edge = PeekEdge::None;
+    config.mascot.position = None;
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -455,5 +475,26 @@ mod tests {
             "reduced_motion": false
         }"#;
         assert!(serde_json::from_str::<MascotConfig>(bad).is_err());
+    }
+
+    #[test]
+    fn migrates_legacy_mascot_schema_once_and_preserves_user_choices_after() {
+        let mut cfg = AppConfig::with_defaults(vec![], PathBuf::from("C:\\SnapShelf"));
+        cfg.mascot.schema_version = 0;
+        cfg.mascot.mode = MascotMode::Stand;
+        cfg.mascot.peek_edge = PeekEdge::Right;
+        cfg.mascot.position = Some(MascotPosition { x: 1800, y: 800 });
+
+        assert!(migrate_legacy_mascot_config(&mut cfg));
+        assert_eq!(cfg.mascot.schema_version, MASCOT_SCHEMA_VERSION);
+        assert_eq!(cfg.mascot.mode, MascotMode::Patrol);
+        assert_eq!(cfg.mascot.peek_edge, PeekEdge::None);
+        assert!(cfg.mascot.position.is_none());
+
+        cfg.mascot.mode = MascotMode::Stand;
+        cfg.mascot.peek_edge = PeekEdge::Left;
+        assert!(!migrate_legacy_mascot_config(&mut cfg));
+        assert_eq!(cfg.mascot.mode, MascotMode::Stand);
+        assert_eq!(cfg.mascot.peek_edge, PeekEdge::Left);
     }
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { BrandMark } from "../components/Icons";
 import { DropBatchSummary, HistoryEntry, MascotUiState } from "../types";
 import { SnappyCanvas3D } from "./SnappyCanvas3D";
 import { SnappyPose } from "./snappyModel";
@@ -23,6 +24,7 @@ const DEFAULT_MASCOT_STATE: MascotUiState = {
   dry_run: true,
   pending_review_count: 0,
   patrol_dir: -1,
+  is_walking: false,
 };
 
 export default function MascotApp() {
@@ -33,8 +35,8 @@ export default function MascotApp() {
   const [useSvgFallback, setUseSvgFallback] = useState(
     () => new URLSearchParams(window.location.search).get("fallback") === "svg",
   );
-  const [systemReducedMotion, setSystemReducedMotion] = useState(() =>
-    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false,
+  const [systemReducedMotion, setSystemReducedMotion] = useState(
+    () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false,
   );
 
   const reactionTimerRef = useRef<number | null>(null);
@@ -119,17 +121,16 @@ export default function MascotApp() {
   }, [triggerReaction]);
 
   const effectiveReducedMotion = uiState.reduced_motion || systemReducedMotion;
+  const isSideTab = uiState.peek_edge === "left" || uiState.peek_edge === "right";
 
   const pose: SnappyPose = useMemo(() => {
     if (dropHover) return "drop_ready";
     if (scanning) return "scanning";
     if (reaction) return reaction;
     if (uiState.paused) return "sleeping";
-    if (uiState.mode === "patrol" && uiState.peek_edge === "none" && !effectiveReducedMotion) {
-      return "patrol";
-    }
+    if (uiState.is_walking && !effectiveReducedMotion) return "patrol";
     return "standing";
-  }, [dropHover, scanning, reaction, uiState.paused, uiState.mode, uiState.peek_edge, effectiveReducedMotion]);
+  }, [dropHover, scanning, reaction, uiState.paused, uiState.is_walking, effectiveReducedMotion]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -158,6 +159,12 @@ export default function MascotApp() {
     }
   };
 
+  const handleDoubleClick = () => {
+    if (isSideTab) {
+      void invoke("undock_mascot").catch(() => {});
+    }
+  };
+
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     void invoke("open_mascot_menu").catch(() => {});
@@ -171,15 +178,41 @@ export default function MascotApp() {
   };
 
   const isHidden = !uiState.enabled || uiState.hidden_for_fullscreen;
+
+  if (isSideTab) {
+    return (
+      <div
+        className={`side-tab side-tab-${uiState.peek_edge} ${dropHover ? "is-drop-ready" : ""}`}
+        role="button"
+        tabIndex={0}
+        aria-label="Snappy side tab. Click to open helper, double-click or drag inward to bring Snappy out."
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onDoubleClick={handleDoubleClick}
+        onPointerCancel={() => {
+          dragStartRef.current = null;
+        }}
+        onContextMenu={handleContextMenu}
+        onKeyDown={handleKeyDown}
+      >
+        <BrandMark className="side-tab-face" />
+        {uiState.pending_review_count > 0 && (
+          <span className="side-tab-dot" aria-label={`${uiState.pending_review_count} items need review`} />
+        )}
+      </div>
+    );
+  }
+
   const label = dropHover
     ? "Drop files to sort with Snappy"
     : uiState.paused
       ? "Snappy (sorting paused). Click to open helper."
-      : "Snappy. Click to open helper, drag to move, or drop up to 10 files.";
+      : "Snappy. Click to open helper, drag to side edge to tuck into a tab, or drop up to 10 files.";
 
   return (
     <div
-      className={`mascot-stage peek-${uiState.peek_edge} ${uiState.peek_expanded ? "peek-expanded" : ""} ${dropHover ? "is-drop-ready" : ""}`}
+      className={`mascot-stage ${dropHover ? "is-drop-ready" : ""}`}
       role="button"
       tabIndex={0}
       aria-label={label}

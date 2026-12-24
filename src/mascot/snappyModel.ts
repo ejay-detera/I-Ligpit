@@ -12,7 +12,6 @@ export type SnappyPose =
 
 const PALETTE = {
   body: 0x6ba5f7,
-  bodyShade: 0x4f89de,
   outline: 0x233046,
   orangeTab: 0xf08b33,
   greenTab: 0x5dc28b,
@@ -49,6 +48,27 @@ function createDocShape(w: number, h: number, fold: number): THREE.Shape {
   return s;
 }
 
+function createShadowTexture(): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = 128;
+  canvas.height = 64;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const grad = ctx.createRadialGradient(64, 32, 6, 64, 32, 58);
+  grad.addColorStop(0, "rgba(18, 28, 44, 0.42)");
+  grad.addColorStop(0.55, "rgba(18, 28, 44, 0.16)");
+  grad.addColorStop(1, "rgba(18, 28, 44, 0)");
+  ctx.save();
+  ctx.scale(1, 0.5);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(64, 64, 58, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  return new THREE.CanvasTexture(canvas);
+}
+
 function addOutline(
   mesh: THREE.Mesh,
   material: THREE.Material,
@@ -83,6 +103,7 @@ export function createSnappyRig(): SnappyRig {
 
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
+  const textures: THREE.Texture[] = [];
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     geometries.push(g);
@@ -92,6 +113,27 @@ export function createSnappyRig(): SnappyRig {
     materials.push(m);
     return m;
   };
+
+  // Soft grounded contact shadow beneath feet
+  const shadowTex = createShadowTexture();
+  let shadowMat: THREE.MeshBasicMaterial | null = null;
+  let shadowMesh: THREE.Mesh | null = null;
+  if (shadowTex) {
+    textures.push(shadowTex);
+    shadowMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        map: shadowTex,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      }),
+    );
+    const shadowGeo = trackGeo(new THREE.PlaneGeometry(1.9, 0.56));
+    shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+    shadowMesh.rotation.x = -Math.PI / 2.6;
+    shadowMesh.position.set(0, -1.27, 0.04);
+    root.add(shadowMesh);
+  }
 
   const outlineMat = trackMat(
     new THREE.MeshBasicMaterial({
@@ -103,32 +145,32 @@ export function createSnappyRig(): SnappyRig {
   const navyMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: PALETTE.outline,
-      roughness: 0.42,
-      metalness: 0.04,
+      roughness: 0.38,
+      metalness: 0.05,
     }),
   );
 
   const bodyMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: PALETTE.body,
-      roughness: 0.48,
-      metalness: 0.02,
+      roughness: 0.4,
+      metalness: 0.03,
     }),
   );
 
   const orangeMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: PALETTE.orangeTab,
-      roughness: 0.45,
-      metalness: 0.02,
+      roughness: 0.42,
+      metalness: 0.03,
     }),
   );
 
   const greenMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: PALETTE.greenTab,
-      roughness: 0.45,
-      metalness: 0.02,
+      roughness: 0.42,
+      metalness: 0.03,
     }),
   );
 
@@ -141,7 +183,7 @@ export function createSnappyRig(): SnappyRig {
   const whiteMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: PALETTE.white,
-      roughness: 0.55,
+      roughness: 0.5,
       metalness: 0.0,
     }),
   );
@@ -165,7 +207,7 @@ export function createSnappyRig(): SnappyRig {
   );
   bodyGeo.center();
   const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
-  addOutline(bodyMesh, outlineMat, 1.08, 1.08, 1.1);
+  addOutline(bodyMesh, outlineMat, 1.075, 1.075, 1.095);
   bodyPivot.add(bodyMesh);
 
   // Horizontal dark waist seam across front and sides
@@ -211,7 +253,7 @@ export function createSnappyRig(): SnappyRig {
   addOutline(greenTab, outlineMat, 1.24, 1.18, 1.3);
   tabsPivot.add(greenTab);
 
-  // Face group (front surface)
+  // Face group
   const faceGroup = new THREE.Group();
   faceGroup.position.set(0, 0.24, 0.51);
   bodyPivot.add(faceGroup);
@@ -246,7 +288,7 @@ export function createSnappyRig(): SnappyRig {
   rightCheek.position.set(0.56, -0.14, 0.01);
   faceGroup.add(leftCheek, rightCheek);
 
-  // Smile mouth (curved arc)
+  // Smile mouth
   const smileCurve = new THREE.QuadraticBezierCurve3(
     new THREE.Vector3(-0.2, -0.12, 0.02),
     new THREE.Vector3(0, -0.32, 0.03),
@@ -256,7 +298,7 @@ export function createSnappyRig(): SnappyRig {
   const smileMesh = new THREE.Mesh(smileGeo, navyMat);
   faceGroup.add(smileMesh);
 
-  // Alternate "O" curious / drop-ready mouth
+  // Open mouth for drop-ready / needs-review
   const openMouthGeo = trackGeo(new THREE.TorusGeometry(0.09, 0.034, 10, 18));
   const openMouthMesh = new THREE.Mesh(openMouthGeo, navyMat);
   openMouthMesh.position.set(0, -0.2, 0.03);
@@ -355,13 +397,14 @@ export function createSnappyRig(): SnappyRig {
     stateAge: number,
     patrolDir: number,
   ) {
-    let breath = Math.sin((elapsed * Math.PI * 2) / 3.2) * 0.025;
+    let breath = Math.sin((elapsed * Math.PI * 2) / 3.4) * 0.025;
     let bodyY = -0.05 + breath * 1.1;
     let bodyRotZ = 0;
     let bodyRotX = 0;
+    let idleYaw = 0;
     let scaleX = 1 - breath * 0.35;
     let scaleY = 1 + breath;
-    let tabsLagY = Math.sin(((elapsed - 0.06) * Math.PI * 2) / 3.2) * 0.02;
+    const tabsLagY = Math.sin(((elapsed - 0.06) * Math.PI * 2) / 3.4) * 0.02;
     let tabsRotZ = 0;
     let leftArmZ = 0;
     let rightArmZ = 0;
@@ -381,7 +424,7 @@ export function createSnappyRig(): SnappyRig {
       if (blinkProgress < 1) {
         blinkScaleY = Math.max(0.14, Math.abs(blinkProgress * 2 - 1));
       } else {
-        nextBlinkAt = elapsed + 3.4 + ((Math.sin(elapsed * 12.9898) + 1) * 1.2);
+        nextBlinkAt = elapsed + 3.4 + (Math.sin(elapsed * 12.9898) + 1) * 1.2;
       }
     }
 
@@ -389,7 +432,7 @@ export function createSnappyRig(): SnappyRig {
       case "patrol": {
         const stride = elapsed * 9.5;
         bodyY = -0.05 + Math.abs(Math.sin(stride)) * 0.12;
-        bodyRotZ = Math.sin(stride) * 0.095;
+        bodyRotZ = Math.sin(stride) * 0.09;
         leftLegX = Math.sin(stride) * 0.65;
         rightLegX = -Math.sin(stride) * 0.65;
         leftArmZ = -0.18 + Math.sin(stride) * 0.34;
@@ -455,10 +498,17 @@ export function createSnappyRig(): SnappyRig {
         break;
       }
       case "standing":
-      default:
+      default: {
+        // Subtle idle look-around when standing calmly
+        const glanceWave = Math.sin(elapsed * 0.72);
+        if (Math.abs(gazeX) < 0.08 && Math.abs(gazeY) < 0.08) {
+          idleYaw = glanceWave * 0.14;
+          bodyRotZ = Math.sin(elapsed * 0.48) * 0.025;
+        }
         leftLegPivot.position.y = -0.88;
         rightLegPivot.position.y = -0.88;
         break;
+      }
     }
 
     if (pose !== "sleeping") {
@@ -466,7 +516,7 @@ export function createSnappyRig(): SnappyRig {
       rightLegPivot.position.y = -0.88;
     }
 
-    const turnYaw = pose === "patrol" ? (patrolDir >= 0 ? 0.24 : -0.24) : 0;
+    const turnYaw = pose === "patrol" ? (patrolDir >= 0 ? 0.24 : -0.24) : idleYaw;
     bodyPivot.position.y = bodyY;
     bodyPivot.scale.set(scaleX, scaleY, 1);
     bodyPivot.rotation.set(bodyRotX, gazeX * 0.22 + turnYaw, bodyRotZ);
@@ -476,7 +526,7 @@ export function createSnappyRig(): SnappyRig {
 
     leftEye.scale.set(1, blinkScaleY, 1);
     rightEye.scale.set(1, blinkScaleY, 1);
-    faceGroup.position.x = gazeX * 0.07;
+    faceGroup.position.x = gazeX * 0.07 + idleYaw * 0.16;
     faceGroup.position.y = 0.24 - gazeY * 0.04;
 
     leftArmPivot.rotation.z = leftArmZ;
@@ -484,11 +534,20 @@ export function createSnappyRig(): SnappyRig {
     leftLegPivot.rotation.x = leftLegX;
     rightLegPivot.rotation.x = rightLegX;
     docGroup.rotation.x = docRotX;
+
+    // Ground contact shadow responds dynamically to height above floor
+    if (shadowMesh && shadowMat) {
+      const lift = Math.max(0, bodyY + 0.05);
+      const s = Math.max(0.66, 1 - lift * 0.72);
+      shadowMesh.scale.set(s, s, 1);
+      shadowMat.opacity = Math.max(0.32, 0.72 - lift * 0.85);
+    }
   }
 
   function dispose() {
     for (const g of geometries) g.dispose();
     for (const m of materials) m.dispose();
+    for (const t of textures) t.dispose();
   }
 
   return { root, update, dispose };

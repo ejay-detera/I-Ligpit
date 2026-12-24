@@ -15,6 +15,7 @@ export interface MascotPosition {
 }
 
 export interface MascotConfig {
+  schema_version?: number;
   enabled: boolean;
   mode: MascotMode;
   peek_edge: PeekEdge;
@@ -36,6 +37,7 @@ export interface MascotUiState {
   dry_run: boolean;
   pending_review_count: number;
   patrol_dir: number;
+  is_walking: boolean;
 }
 
 export interface DropBatchSummary {

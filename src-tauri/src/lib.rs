@@ -9,16 +9,17 @@ pub mod mover;
 pub mod watcher;
 
 use config::{
-    now_unix_ms, read_json_or_default, write_json_atomic, AppConfig, MascotMode, MascotPosition,
-    PeekEdge, SubjectRule,
+    migrate_legacy_mascot_config, now_unix_ms, read_json_or_default, write_json_atomic, AppConfig,
+    MascotMode, MascotPosition, PeekEdge, SubjectRule,
 };
 use duplicates::HashIndex;
 use error::{AppError, AppResult};
 use history::{ActionStatus, HistoryEntry, HistoryStore};
 use mascot::{
     anchor_popover, clamp_to_work_areas, default_corner_position, detect_outer_peek_edge,
-    patrol_next_x, peek_position, WorkRect, MASCOT_HEIGHT, MASCOT_WIDTH, POPOVER_HEIGHT,
-    POPOVER_WIDTH,
+    next_rest_ticks, pick_next_roam_waypoint, should_undock_from_drag, side_tab_position,
+    step_towards_x, undock_position, window_size_for_edge, WorkRect, MASCOT_HEIGHT, MASCOT_WIDTH,
+    PATROL_STEP_PX, POPOVER_HEIGHT, POPOVER_WIDTH,
 };
 use mover::{filter_dropped_paths, prepare_drop_batch};
 use notify::RecommendedWatcher;
@@ -31,7 +32,7 @@ use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, DragDropEvent, Emitter, LogicalPosition, Manager, State, WebviewUrl,
+    AppHandle, DragDropEvent, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
     WebviewWindowBuilder, WindowEvent, Wry,
 };
 use tauri_plugin_opener::OpenerExt;
@@ -57,6 +58,7 @@ pub struct MascotUiState {
     pub dry_run: bool,
     pub pending_review_count: usize,
     pub patrol_dir: i32,
+    pub is_walking: bool,
 }
 
 struct TrayControls {
@@ -69,7 +71,10 @@ struct MascotRuntime {
     pos_x: i32,
     pos_y: i32,
     patrol_dir: i32,
-    patrol_pause_ticks: u8,
+    is_walking: bool,
+    roam_target_x: Option<i32>,
+    roam_rest_ticks: u16,
+    roam_seed: u64,
     hovering: bool,
     popover_open: bool,
     hidden_for_fullscreen: bool,
@@ -84,7 +89,10 @@ impl Default for MascotRuntime {
             pos_x: 0,
             pos_y: 0,
             patrol_dir: -1,
-            patrol_pause_ticks: 0,
+            is_walking: false,
+            roam_target_x: None,
+            roam_rest_ticks: 30,
+            roam_seed: 0x9e37_79b9_7f4a_7c15,
             hovering: false,
             popover_open: false,
             hidden_for_fullscreen: false,
@@ -133,6 +141,7 @@ impl CoreState {
             dry_run: self.config.dry_run,
             pending_review_count: self.history.pending_review_count(),
             patrol_dir: self.mascot_rt.patrol_dir,
+            is_walking: self.mascot_rt.is_walking,
         }
     }
 
@@ -202,44 +211,63 @@ fn apply_mascot_position(app: &AppHandle, x: i32, y: i32) {
     }
 }
 
+fn apply_mascot_geometry(app: &AppHandle, x: i32, y: i32, width: i32, height: i32) {
+    if let Some(window) = app.get_webview_window("mascot") {
+        let managed = app.state::<ManagedState>();
+        if let Ok(mut guard) = managed.0.lock() {
+            guard.mascot_rt.programmatic_move = true;
+            guard.mascot_rt.pos_x = x;
+            guard.mascot_rt.pos_y = y;
+        }
+        let _ = window.set_size(LogicalSize::new(width as f64, height as f64));
+        let _ = window.set_position(LogicalPosition::new(x as f64, y as f64));
+        if let Ok(mut guard) = managed.0.lock() {
+            guard.mascot_rt.programmatic_move = false;
+        }
+    }
+}
+
 fn sync_mascot_visibility_and_pos(app: &AppHandle) {
     let areas = logical_work_areas(app);
-    let (should_show, target_x, target_y, ui_state) = {
+    let (should_show, target_x, target_y, target_w, target_h, ui_state) = {
         let managed = app.state::<ManagedState>();
         let Ok(mut guard) = managed.0.lock() else {
             return;
         };
+        if guard.config.mascot.peek_edge == PeekEdge::Top {
+            guard.config.mascot.peek_edge = PeekEdge::None;
+        }
+        let edge = guard.config.mascot.peek_edge;
+        let (tw, th) = window_size_for_edge(edge);
         let show = guard.config.mascot.enabled && !guard.mascot_rt.hidden_for_fullscreen;
-        let expanded = guard.mascot_rt.hovering || guard.mascot_rt.popover_open;
         let base = guard.config.mascot.position.map(|p| (p.x, p.y));
         let (idx, (cx, cy)) = if let Some((bx, by)) = base {
-            clamp_to_work_areas(bx, by, MASCOT_WIDTH, MASCOT_HEIGHT, &areas)
+            clamp_to_work_areas(bx, by, tw, th, &areas)
         } else if let Some(&first) = areas.first() {
-            (0, default_corner_position(first, MASCOT_WIDTH, MASCOT_HEIGHT))
+            (0, default_corner_position(first, tw, th))
         } else {
-            (0, (16, 16))
+            (0, (40, 40))
         };
         let (tx, ty) = if let Some(&rect) = areas.get(idx) {
-            peek_position(
-                rect,
-                guard.config.mascot.peek_edge,
-                cx,
-                cy,
-                MASCOT_WIDTH,
-                MASCOT_HEIGHT,
-                expanded,
-            )
+            match edge {
+                PeekEdge::Left | PeekEdge::Right => side_tab_position(rect, edge, cy),
+                PeekEdge::None | PeekEdge::Top => (cx, cy),
+            }
         } else {
             (cx, cy)
         };
         guard.mascot_rt.pos_x = tx;
         guard.mascot_rt.pos_y = ty;
-        (show, tx, ty, guard.mascot_ui_state())
+        if edge != PeekEdge::None {
+            guard.mascot_rt.is_walking = false;
+            guard.mascot_rt.roam_target_x = None;
+        }
+        (show, tx, ty, tw, th, guard.mascot_ui_state())
     };
 
     if let Some(window) = app.get_webview_window("mascot") {
         if should_show {
-            apply_mascot_position(app, target_x, target_y);
+            apply_mascot_geometry(app, target_x, target_y, target_w, target_h);
             let _ = window.show();
         } else {
             let _ = window.hide();
@@ -288,14 +316,17 @@ fn toggle_popover_internal(app: &AppHandle) {
             (true, 0, 0, PeekEdge::None, 0)
         } else {
             guard.mascot_rt.popover_open = true;
+            guard.mascot_rt.is_walking = false;
+            let edge = guard.config.mascot.peek_edge;
+            let (mw, mh) = window_size_for_edge(edge);
             let (i, (cx, cy)) = clamp_to_work_areas(
                 guard.mascot_rt.pos_x,
                 guard.mascot_rt.pos_y,
-                MASCOT_WIDTH,
-                MASCOT_HEIGHT,
+                mw,
+                mh,
                 &areas,
             );
-            (false, cx, cy, guard.config.mascot.peek_edge, i)
+            (false, cx, cy, edge, i)
         }
     };
 
@@ -306,13 +337,14 @@ fn toggle_popover_internal(app: &AppHandle) {
     }
 
     sync_mascot_visibility_and_pos(app);
+    let (mw, mh) = window_size_for_edge(edge);
     let (px, py) = if let Some(&wa) = areas.get(idx) {
         anchor_popover(
             WorkRect {
                 x: mascot_x,
                 y: mascot_y,
-                width: MASCOT_WIDTH,
-                height: MASCOT_HEIGHT,
+                width: mw,
+                height: mh,
             },
             POPOVER_WIDTH,
             POPOVER_HEIGHT,
@@ -320,7 +352,7 @@ fn toggle_popover_internal(app: &AppHandle) {
             edge,
         )
     } else {
-        (16, 16)
+        (40, 40)
     };
     let _ = pop.set_position(LogicalPosition::new(px as f64, py as f64));
     let _ = pop.show();
@@ -478,13 +510,20 @@ fn run_drop_batch(app: AppHandle, raw_paths: Vec<PathBuf>) {
 }
 
 fn build_mascot_context_menu(app: &AppHandle, state: &CoreState) -> tauri::Result<Menu<Wry>> {
-    let open_item = MenuItem::with_id(app, "m_open", "Open full SnapShelf", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, "m_open", "Open SnapShelf", true, None::<&str>)?;
+    let undock_item = MenuItem::with_id(
+        app,
+        "m_undock",
+        "Bring Snappy out",
+        state.config.mascot.peek_edge != PeekEdge::None,
+        None::<&str>,
+    )?;
     let scan_item = MenuItem::with_id(app, "m_scan", "Scan now", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let patrol_item = CheckMenuItem::with_id(
         app,
         "m_patrol",
-        "Patrol taskbar edge",
+        "Auto-walk",
         true,
         state.config.mascot.mode == MascotMode::Patrol,
         None::<&str>,
@@ -512,6 +551,7 @@ fn build_mascot_context_menu(app: &AppHandle, state: &CoreState) -> tauri::Resul
         app,
         &[
             &open_item,
+            &undock_item,
             &scan_item,
             &sep1,
             &patrol_item,
@@ -588,14 +628,19 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 broadcast_state(app, &snap, &mui);
             }
         }
+        "m_undock" => {
+            undock_mascot_internal(app);
+        }
         "m_patrol" => {
             let result = {
                 let managed = app.state::<ManagedState>();
                 managed.0.lock().ok().and_then(|mut guard| {
                     guard.config.mascot.mode = if guard.config.mascot.mode == MascotMode::Patrol {
+                        guard.mascot_rt.is_walking = false;
+                        guard.mascot_rt.roam_target_x = None;
                         MascotMode::Stand
                     } else {
-                        guard.config.mascot.peek_edge = PeekEdge::None;
+                        guard.mascot_rt.roam_rest_ticks = 12;
                         MascotMode::Patrol
                     };
                     if let Err(err) = guard.persist_config() {
@@ -675,8 +720,11 @@ fn set_mascot_settings(
         }
         if let Some(m) = mode {
             guard.config.mascot.mode = m;
-            if m == MascotMode::Patrol {
-                guard.config.mascot.peek_edge = PeekEdge::None;
+            if m == MascotMode::Stand {
+                guard.mascot_rt.is_walking = false;
+                guard.mascot_rt.roam_target_x = None;
+            } else {
+                guard.mascot_rt.roam_rest_ticks = 12;
             }
         }
         if let Some(v) = auto_hide_fullscreen {
@@ -700,16 +748,64 @@ fn set_mascot_settings(
     Ok(snap)
 }
 
+fn undock_mascot_internal(app: &AppHandle) {
+    let areas = logical_work_areas(app);
+    let result = {
+        let managed = app.state::<ManagedState>();
+        managed.0.lock().ok().and_then(|mut guard| {
+            let prev_edge = guard.config.mascot.peek_edge;
+            let (tw, th) = window_size_for_edge(prev_edge);
+            let (idx, (_, cy)) = clamp_to_work_areas(
+                guard.mascot_rt.pos_x,
+                guard.mascot_rt.pos_y,
+                tw,
+                th,
+                &areas,
+            );
+            let next_pos = areas
+                .get(idx)
+                .map(|&wa| undock_position(wa, prev_edge, cy))
+                .unwrap_or((40, 40));
+            guard.config.mascot.peek_edge = PeekEdge::None;
+            guard.config.mascot.position = Some(MascotPosition {
+                x: next_pos.0,
+                y: next_pos.1,
+            });
+            guard.mascot_rt.roam_target_x = None;
+            guard.mascot_rt.roam_rest_ticks = 24;
+            if let Err(err) = guard.persist_config() {
+                let _ = app.emit("snapshelf://error", err);
+            }
+            guard.snapshot().ok().map(|s| (s, guard.mascot_ui_state()))
+        })
+    };
+    hide_popover_window(app);
+    sync_mascot_visibility_and_pos(app);
+    if let Some((snap, mui)) = result {
+        broadcast_state(app, &snap, &mui);
+    }
+}
+
+#[tauri::command]
+fn undock_mascot(app: AppHandle) -> AppResult<()> {
+    undock_mascot_internal(&app);
+    Ok(())
+}
+
 #[tauri::command]
 fn set_mascot_hover(hovering: bool, app: AppHandle, state: State<'_, ManagedState>) -> AppResult<()> {
-    let changed = {
+    let mui = {
         let mut guard = lock_state(&state)?;
-        let prev = guard.mascot_rt.hovering;
         guard.mascot_rt.hovering = hovering;
-        prev != hovering && guard.config.mascot.peek_edge != PeekEdge::None
+        if hovering && guard.mascot_rt.is_walking {
+            guard.mascot_rt.is_walking = false;
+            Some(guard.mascot_ui_state())
+        } else {
+            None
+        }
     };
-    if changed {
-        sync_mascot_visibility_and_pos(&app);
+    if let Some(ui) = mui {
+        let _ = app.emit("snapshelf://mascot-state", &ui);
     }
     Ok(())
 }
@@ -1020,27 +1116,57 @@ fn spawn_mascot_supervisor(app: AppHandle) {
 
             let areas = logical_work_areas(&app);
 
-            // 1. Settle user drags into work-area clamp or outer Edge-Peek
+            // 1. Settle user drags into work-area clamp or Left/Right Side Face Tab
             let settled_move = {
                 let managed = app.state::<ManagedState>();
                 let Ok(mut guard) = managed.0.lock() else {
                     continue;
                 };
                 if guard.mascot_rt.settle_pending
-                    && now_unix_ms().saturating_sub(guard.mascot_rt.last_user_move_ms) >= 240
+                    && now_unix_ms().saturating_sub(guard.mascot_rt.last_user_move_ms) >= 220
                 {
                     guard.mascot_rt.settle_pending = false;
                     let raw_x = guard.mascot_rt.pos_x;
                     let raw_y = guard.mascot_rt.pos_y;
-                    let (idx, (cx, cy)) =
-                        clamp_to_work_areas(raw_x, raw_y, MASCOT_WIDTH, MASCOT_HEIGHT, &areas);
-                    let edge = if guard.config.mascot.mode == MascotMode::Patrol {
-                        PeekEdge::None
+                    let prev_edge = guard.config.mascot.peek_edge;
+                    let (cur_w, cur_h) = window_size_for_edge(prev_edge);
+                    let (idx, (cx, cy)) = clamp_to_work_areas(raw_x, raw_y, cur_w, cur_h, &areas);
+
+                    let next_edge = if let Some(&wa) = areas.get(idx) {
+                        if prev_edge != PeekEdge::None && should_undock_from_drag(cx, prev_edge, wa)
+                        {
+                            PeekEdge::None
+                        } else if prev_edge != PeekEdge::None {
+                            prev_edge
+                        } else {
+                            detect_outer_peek_edge(cx, cy, cur_w, cur_h, idx, &areas)
+                        }
                     } else {
-                        detect_outer_peek_edge(cx, cy, MASCOT_WIDTH, MASCOT_HEIGHT, idx, &areas)
+                        PeekEdge::None
                     };
-                    guard.config.mascot.peek_edge = edge;
-                    guard.config.mascot.position = Some(MascotPosition { x: cx, y: cy });
+
+                    guard.config.mascot.peek_edge = next_edge;
+                    if prev_edge != PeekEdge::None && next_edge == PeekEdge::None {
+                        if let Some(&wa) = areas.get(idx) {
+                            let (ux, uy) = undock_position(wa, prev_edge, cy);
+                            guard.config.mascot.position = Some(MascotPosition { x: ux, y: uy });
+                        } else {
+                            guard.config.mascot.position = Some(MascotPosition { x: cx, y: cy });
+                        }
+                        guard.mascot_rt.roam_target_x = None;
+                        guard.mascot_rt.roam_rest_ticks = 60;
+                    } else if next_edge != PeekEdge::None {
+                        if let Some(&wa) = areas.get(idx) {
+                            let (tx, ty) = side_tab_position(wa, next_edge, cy);
+                            guard.config.mascot.position = Some(MascotPosition { x: tx, y: ty });
+                        }
+                        guard.mascot_rt.is_walking = false;
+                        guard.mascot_rt.roam_target_x = None;
+                    } else {
+                        guard.config.mascot.position = Some(MascotPosition { x: cx, y: cy });
+                        guard.mascot_rt.roam_target_x = None;
+                        guard.mascot_rt.roam_rest_ticks = 120;
+                    }
                     if let Err(err) = guard.persist_config() {
                         let _ = app.emit("snapshelf://error", err);
                     }
@@ -1090,13 +1216,13 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                 }
             }
 
-            // 3. Taskbar-floor Patrol step (only when actively patrolling and unobstructed)
-            let patrol_step = {
+            // 3. Organic Walk + Occasional Stand roam loop along full bottom taskbar floor
+            let roam_action = {
                 let managed = app.state::<ManagedState>();
                 let Ok(mut guard) = managed.0.lock() else {
                     continue;
                 };
-                let can_patrol = guard.config.mascot.enabled
+                let can_roam = guard.config.mascot.enabled
                     && guard.config.mascot.mode == MascotMode::Patrol
                     && guard.config.mascot.peek_edge == PeekEdge::None
                     && !guard.config.paused
@@ -1105,11 +1231,21 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                     && !guard.mascot_rt.hovering
                     && !guard.mascot_rt.popover_open
                     && !guard.mascot_rt.settle_pending;
-                if !can_patrol {
-                    None
-                } else if guard.mascot_rt.patrol_pause_ticks > 0 {
-                    guard.mascot_rt.patrol_pause_ticks -= 1;
-                    None
+                if !can_roam {
+                    if guard.mascot_rt.is_walking {
+                        guard.mascot_rt.is_walking = false;
+                        Some((None, Some(guard.mascot_ui_state())))
+                    } else {
+                        None
+                    }
+                } else if guard.mascot_rt.roam_rest_ticks > 0 {
+                    guard.mascot_rt.roam_rest_ticks -= 1;
+                    if guard.mascot_rt.is_walking {
+                        guard.mascot_rt.is_walking = false;
+                        Some((None, Some(guard.mascot_ui_state())))
+                    } else {
+                        None
+                    }
                 } else {
                     let (idx, (cx, _)) = clamp_to_work_areas(
                         guard.mascot_rt.pos_x,
@@ -1120,33 +1256,61 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                     );
                     if let Some(&wa) = areas.get(idx) {
                         let (_, floor_y) = default_corner_position(wa, MASCOT_WIDTH, MASCOT_HEIGHT);
-                        let (next_x, next_dir) =
-                            patrol_next_x(cx, guard.mascot_rt.patrol_dir, MASCOT_WIDTH, wa);
-                        let dir_changed = next_dir != guard.mascot_rt.patrol_dir;
-                        if dir_changed {
-                            guard.mascot_rt.patrol_pause_ticks = 48;
+                        let target = match guard.mascot_rt.roam_target_x {
+                            Some(t) => t,
+                            None => {
+                                guard.mascot_rt.roam_seed = guard
+                                    .mascot_rt
+                                    .roam_seed
+                                    .wrapping_add(tick ^ now_unix_ms());
+                                let wp = pick_next_roam_waypoint(
+                                    cx,
+                                    guard.mascot_rt.roam_seed,
+                                    MASCOT_WIDTH,
+                                    wa,
+                                );
+                                guard.mascot_rt.roam_target_x = Some(wp);
+                                wp
+                            }
+                        };
+                        let (next_x, dir, arrived) =
+                            step_towards_x(cx, target, PATROL_STEP_PX);
+                        let prev_walking = guard.mascot_rt.is_walking;
+                        let prev_dir = guard.mascot_rt.patrol_dir;
+                        guard.mascot_rt.patrol_dir = dir;
+                        if arrived {
+                            guard.mascot_rt.roam_target_x = None;
+                            guard.mascot_rt.is_walking = false;
+                            guard.mascot_rt.roam_seed = guard
+                                .mascot_rt
+                                .roam_seed
+                                .wrapping_add(0x517c_c1b7_2722_0a95);
+                            guard.mascot_rt.roam_rest_ticks =
+                                next_rest_ticks(guard.mascot_rt.roam_seed);
+                        } else {
+                            guard.mascot_rt.is_walking = true;
                         }
-                        guard.mascot_rt.patrol_dir = next_dir;
                         guard.config.mascot.position = Some(MascotPosition {
                             x: next_x,
                             y: floor_y,
                         });
-                        Some((
-                            next_x,
-                            floor_y,
-                            if dir_changed {
-                                Some(guard.mascot_ui_state())
-                            } else {
-                                None
-                            },
-                        ))
+                        let ui_update = if prev_walking != guard.mascot_rt.is_walking
+                            || prev_dir != guard.mascot_rt.patrol_dir
+                        {
+                            Some(guard.mascot_ui_state())
+                        } else {
+                            None
+                        };
+                        Some((Some((next_x, floor_y)), ui_update))
                     } else {
                         None
                     }
                 }
             };
-            if let Some((nx, ny, maybe_ui)) = patrol_step {
-                apply_mascot_position(&app, nx, ny);
+            if let Some((maybe_pos, maybe_ui)) = roam_action {
+                if let Some((nx, ny)) = maybe_pos {
+                    apply_mascot_position(&app, nx, ny);
+                }
                 if let Some(ui) = maybe_ui {
                     let _ = app.emit("snapshelf://mascot-state", &ui);
                 }
@@ -1173,7 +1337,9 @@ fn create_companion_windows(app: &AppHandle) -> tauri::Result<()> {
         WebviewWindowBuilder::new(app, "popover", WebviewUrl::App("popover.html".into()))
             .title("Snappy Helper")
             .inner_size(POPOVER_WIDTH as f64, POPOVER_HEIGHT as f64)
+            .transparent(true)
             .decorations(false)
+            .shadow(false)
             .always_on_top(true)
             .skip_taskbar(true)
             .resizable(false)
@@ -1223,7 +1389,7 @@ pub fn run() {
                         guard.mascot_rt.pos_y = ly;
                         guard.mascot_rt.last_user_move_ms = now_unix_ms();
                         guard.mascot_rt.settle_pending = true;
-                        guard.config.mascot.peek_edge = PeekEdge::None;
+                        guard.mascot_rt.is_walking = false;
                     }
                 }
                 _ => {}
@@ -1239,14 +1405,12 @@ pub fn run() {
             let mut config = read_json_or_default(&config_path, || {
                 AppConfig::with_defaults(default_watched, default_dest)
             })?;
+            let migrated = migrate_legacy_mascot_config(&mut config);
             let show_main_on_boot = !config.first_run_completed;
-            if config.mascot.mode == MascotMode::Patrol {
-                config.mascot.peek_edge = PeekEdge::None;
-            }
             if show_main_on_boot {
                 config.first_run_completed = true;
                 write_json_atomic(&config_path, &config)?;
-            } else if !config_path.exists() {
+            } else if migrated || !config_path.exists() {
                 write_json_atomic(&config_path, &config)?;
             }
 
@@ -1302,6 +1466,7 @@ pub fn run() {
             set_paused,
             set_mascot_settings,
             set_mascot_hover,
+            undock_mascot,
             toggle_popover,
             hide_popover,
             open_main_window,

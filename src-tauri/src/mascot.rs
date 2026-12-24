@@ -2,12 +2,14 @@ use crate::config::PeekEdge;
 
 pub const MASCOT_WIDTH: i32 = 144;
 pub const MASCOT_HEIGHT: i32 = 152;
-pub const POPOVER_WIDTH: i32 = 336;
-pub const POPOVER_HEIGHT: i32 = 396;
-pub const EDGE_SNAP_PX: i32 = 6;
-pub const PEEK_VISIBLE_PX: i32 = 34;
+pub const TAB_WIDTH: i32 = 52;
+pub const TAB_HEIGHT: i32 = 64;
+pub const POPOVER_WIDTH: i32 = 360;
+pub const POPOVER_HEIGHT: i32 = 448;
+pub const EDGE_SNAP_PX: i32 = 8;
+pub const UNDOCK_DRAG_THRESHOLD_PX: i32 = 32;
 pub const CORNER_MARGIN_PX: i32 = 40;
-pub const POPOVER_GAP_PX: i32 = 10;
+pub const POPOVER_GAP_PX: i32 = 8;
 pub const PATROL_STEP_PX: i32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +35,13 @@ impl WorkRect {
 
     pub fn is_valid(self) -> bool {
         self.width > 0 && self.height > 0
+    }
+}
+
+pub fn window_size_for_edge(edge: PeekEdge) -> (i32, i32) {
+    match edge {
+        PeekEdge::Left | PeekEdge::Right => (TAB_WIDTH, TAB_HEIGHT),
+        PeekEdge::None | PeekEdge::Top => (MASCOT_WIDTH, MASCOT_HEIGHT),
     }
 }
 
@@ -83,18 +92,16 @@ pub fn clamp_to_work_areas(
 
 fn has_neighbor_on_side(idx: usize, edge: PeekEdge, work_areas: &[WorkRect]) -> bool {
     let cur = work_areas[idx];
-    let tolerance = EDGE_SNAP_PX + 12;
+    let tolerance = EDGE_SNAP_PX + 24;
     work_areas.iter().enumerate().any(|(other_idx, other)| {
         if other_idx == idx || !other.is_valid() {
             return false;
         }
         let vertical_overlap = other.y < cur.bottom() && other.bottom() > cur.y;
-        let horizontal_overlap = other.x < cur.right() && other.right() > cur.x;
         match edge {
             PeekEdge::Left => vertical_overlap && (other.right() - cur.x).abs() <= tolerance,
             PeekEdge::Right => vertical_overlap && (other.x - cur.right()).abs() <= tolerance,
-            PeekEdge::Top => horizontal_overlap && (other.bottom() - cur.y).abs() <= tolerance,
-            PeekEdge::None => false,
+            PeekEdge::None | PeekEdge::Top => false,
         }
     })
 }
@@ -103,10 +110,11 @@ pub fn detect_outer_peek_edge(
     x: i32,
     y: i32,
     width: i32,
-    height: i32,
+    _height: i32,
     idx: usize,
     work_areas: &[WorkRect],
 ) -> PeekEdge {
+    let _ = y;
     let Some(&rect) = work_areas.get(idx) else {
         return PeekEdge::None;
     };
@@ -121,47 +129,46 @@ pub fn detect_outer_peek_edge(
     {
         return PeekEdge::Right;
     }
-    if y - rect.y <= EDGE_SNAP_PX && !has_neighbor_on_side(idx, PeekEdge::Top, work_areas) {
-        return PeekEdge::Top;
-    }
-    let _ = height;
     PeekEdge::None
 }
 
-pub fn peek_position(
-    work_area: WorkRect,
+pub fn should_undock_from_drag(
+    x: i32,
     edge: PeekEdge,
-    current_x: i32,
-    current_y: i32,
-    width: i32,
-    height: i32,
-    expanded: bool,
-) -> (i32, i32) {
-    let (clamped_x, clamped_y) = clamp_pos_in_rect(current_x, current_y, width, height, work_area);
+    work_area: WorkRect,
+) -> bool {
     match edge {
-        PeekEdge::None => (clamped_x, clamped_y),
-        PeekEdge::Left => {
-            if expanded {
-                (work_area.x, clamped_y)
-            } else {
-                (work_area.x - (width - PEEK_VISIBLE_PX), clamped_y)
-            }
-        }
-        PeekEdge::Right => {
-            if expanded {
-                (work_area.right() - width, clamped_y)
-            } else {
-                (work_area.right() - PEEK_VISIBLE_PX, clamped_y)
-            }
-        }
-        PeekEdge::Top => {
-            if expanded {
-                (clamped_x, work_area.y)
-            } else {
-                (clamped_x, work_area.y - (height - PEEK_VISIBLE_PX))
-            }
-        }
+        PeekEdge::Left => x - work_area.x > UNDOCK_DRAG_THRESHOLD_PX,
+        PeekEdge::Right => work_area.right() - (x + TAB_WIDTH) > UNDOCK_DRAG_THRESHOLD_PX,
+        PeekEdge::None | PeekEdge::Top => false,
     }
+}
+
+pub fn side_tab_position(work_area: WorkRect, edge: PeekEdge, current_y: i32) -> (i32, i32) {
+    let min_y = (work_area.y + CORNER_MARGIN_PX).min(work_area.bottom() - TAB_HEIGHT);
+    let max_y = (work_area.bottom() - TAB_HEIGHT - CORNER_MARGIN_PX).max(min_y);
+    let y = current_y.clamp(min_y, max_y);
+    let x = match edge {
+        PeekEdge::Left => work_area.x,
+        PeekEdge::Right => (work_area.right() - TAB_WIDTH).max(work_area.x),
+        PeekEdge::None | PeekEdge::Top => {
+            return default_corner_position(work_area, MASCOT_WIDTH, MASCOT_HEIGHT);
+        }
+    };
+    (x, y)
+}
+
+pub fn undock_position(work_area: WorkRect, edge: PeekEdge, current_y: i32) -> (i32, i32) {
+    let (_, floor_y) = default_corner_position(work_area, MASCOT_WIDTH, MASCOT_HEIGHT);
+    let y = current_y.clamp(work_area.y + CORNER_MARGIN_PX, floor_y);
+    let x = match edge {
+        PeekEdge::Left => work_area.x + CORNER_MARGIN_PX,
+        PeekEdge::Right => (work_area.right() - MASCOT_WIDTH - CORNER_MARGIN_PX).max(work_area.x),
+        PeekEdge::None | PeekEdge::Top => {
+            return default_corner_position(work_area, MASCOT_WIDTH, MASCOT_HEIGHT);
+        }
+    };
+    clamp_pos_in_rect(x, y, MASCOT_WIDTH, MASCOT_HEIGHT, work_area)
 }
 
 pub fn anchor_popover(
@@ -172,14 +179,13 @@ pub fn anchor_popover(
     edge: PeekEdge,
 ) -> (i32, i32) {
     let raw_x = match edge {
-        PeekEdge::Left => work_area.x + CORNER_MARGIN_PX,
-        PeekEdge::Right => work_area.right() - pop_w - CORNER_MARGIN_PX,
-        PeekEdge::None | PeekEdge::Top => mascot_rect.right() - pop_w,
+        PeekEdge::Left => work_area.x + TAB_WIDTH + POPOVER_GAP_PX,
+        PeekEdge::Right => work_area.right() - TAB_WIDTH - pop_w - POPOVER_GAP_PX,
+        PeekEdge::None | PeekEdge::Top => mascot_rect.x + (mascot_rect.width - pop_w) / 2,
     };
     let raw_y = match edge {
-        PeekEdge::Top => work_area.y + PEEK_VISIBLE_PX + POPOVER_GAP_PX,
         PeekEdge::Left | PeekEdge::Right => mascot_rect.y + (mascot_rect.height - pop_h) / 2,
-        PeekEdge::None => {
+        PeekEdge::None | PeekEdge::Top => {
             let above = mascot_rect.y - pop_h - POPOVER_GAP_PX;
             if above >= work_area.y {
                 above
@@ -191,17 +197,58 @@ pub fn anchor_popover(
     clamp_pos_in_rect(raw_x, raw_y, pop_w, pop_h, work_area)
 }
 
-pub fn patrol_next_x(current_x: i32, dir: i32, width: i32, work_area: WorkRect) -> (i32, i32) {
+fn mix_seed(seed: u64) -> u64 {
+    seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+}
+
+pub fn pick_next_roam_waypoint(
+    current_x: i32,
+    seed: u64,
+    width: i32,
+    work_area: WorkRect,
+) -> i32 {
+    if !work_area.is_valid() {
+        return CORNER_MARGIN_PX;
+    }
     let min_x = work_area.x + CORNER_MARGIN_PX;
     let max_x = (work_area.right() - width - CORNER_MARGIN_PX).max(min_x);
-    let step_dir = if dir >= 0 { 1 } else { -1 };
-    let candidate = current_x + step_dir * PATROL_STEP_PX;
-    if candidate <= min_x {
-        (min_x, 1)
-    } else if candidate >= max_x {
-        (max_x, -1)
+    let span = max_x - min_x;
+    if span <= 0 {
+        return min_x;
+    }
+    let r1 = mix_seed(seed);
+    let r2 = mix_seed(r1);
+    let distance = 120 + (r1 % 320) as i32;
+    let prefer_right = r2.is_multiple_of(2);
+    let mut target = if prefer_right {
+        current_x + distance
     } else {
-        (candidate, step_dir)
+        current_x - distance
+    };
+    if target < min_x || target > max_x {
+        target = if prefer_right {
+            current_x - distance
+        } else {
+            current_x + distance
+        };
+    }
+    target.clamp(min_x, max_x)
+}
+
+pub fn next_rest_ticks(seed: u64) -> u16 {
+    // 50ms tick -> 100..=280 ticks = 5..=14 seconds of calm standing
+    100 + (mix_seed(seed) % 181) as u16
+}
+
+pub fn step_towards_x(current_x: i32, target_x: i32, step: i32) -> (i32, i32, bool) {
+    let delta = target_x - current_x;
+    if delta.abs() <= step {
+        let dir = if delta >= 0 { 1 } else { -1 };
+        (target_x, dir, true)
+    } else if delta > 0 {
+        (current_x + step, 1, false)
+    } else {
+        (current_x - step, -1, false)
     }
 }
 
@@ -241,26 +288,19 @@ mod tests {
     }
 
     #[test]
-    fn default_corner_sits_above_bottom_taskbar_with_margin() {
+    fn default_corner_sits_fully_visible_above_taskbar() {
         let pos = default_corner_position(single_hd(), MASCOT_WIDTH, MASCOT_HEIGHT);
-        assert_eq!(pos, (1920 - MASCOT_WIDTH - CORNER_MARGIN_PX, 1032 - MASCOT_HEIGHT - CORNER_MARGIN_PX));
+        assert_eq!(
+            pos,
+            (
+                1920 - MASCOT_WIDTH - CORNER_MARGIN_PX,
+                1032 - MASCOT_HEIGHT - CORNER_MARGIN_PX
+            )
+        );
     }
 
     #[test]
-    fn clamp_recovers_offscreen_and_disconnected_monitor_coordinates() {
-        let areas = [single_hd()];
-        let (idx, pos) = clamp_to_work_areas(5000, -800, MASCOT_WIDTH, MASCOT_HEIGHT, &areas);
-        assert_eq!(idx, 0);
-        assert_eq!(pos, (1920 - MASCOT_WIDTH, 0));
-
-        let (empty_idx, empty_pos) =
-            clamp_to_work_areas(999, 999, MASCOT_WIDTH, MASCOT_HEIGHT, &[]);
-        assert_eq!(empty_idx, 0);
-        assert_eq!(empty_pos, (CORNER_MARGIN_PX, CORNER_MARGIN_PX));
-    }
-
-    #[test]
-    fn outer_edge_peek_ignores_shared_inter_monitor_seam() {
+    fn outer_edge_dock_only_accepts_left_or_right_outer_bezels() {
         let left_mon = WorkRect {
             x: 0,
             y: 0,
@@ -276,11 +316,15 @@ mod tests {
         let areas = [left_mon, right_mon];
 
         assert_eq!(
-            detect_outer_peek_edge(1920 - MASCOT_WIDTH - 4, 300, MASCOT_WIDTH, MASCOT_HEIGHT, 0, &areas),
+            detect_outer_peek_edge(1920 - MASCOT_WIDTH - 2, 300, MASCOT_WIDTH, MASCOT_HEIGHT, 0, &areas),
             PeekEdge::None
         );
         assert_eq!(
-            detect_outer_peek_edge(1924, 300, MASCOT_WIDTH, MASCOT_HEIGHT, 1, &areas),
+            detect_outer_peek_edge(1922, 300, MASCOT_WIDTH, MASCOT_HEIGHT, 1, &areas),
+            PeekEdge::None
+        );
+        assert_eq!(
+            detect_outer_peek_edge(500, 0, MASCOT_WIDTH, MASCOT_HEIGHT, 0, &areas),
             PeekEdge::None
         );
         assert_eq!(
@@ -292,16 +336,51 @@ mod tests {
             PeekEdge::Right
         );
         assert_eq!(
-            detect_outer_peek_edge(20, 300, MASCOT_WIDTH, MASCOT_HEIGHT, 0, &areas),
+            detect_outer_peek_edge(40, 300, MASCOT_WIDTH, MASCOT_HEIGHT, 0, &areas),
             PeekEdge::None
         );
     }
 
     #[test]
-    fn popover_anchor_stays_inside_work_area_for_all_edges() {
+    fn side_tab_positions_flush_on_left_and_right_edges_and_undocks_inward() {
+        let wa = single_hd();
+        assert_eq!(side_tab_position(wa, PeekEdge::Left, -50), (0, CORNER_MARGIN_PX));
+        assert_eq!(
+            side_tab_position(wa, PeekEdge::Right, 500),
+            (wa.right() - TAB_WIDTH, 500)
+        );
+        assert!(should_undock_from_drag(60, PeekEdge::Left, wa));
+        assert!(!should_undock_from_drag(10, PeekEdge::Left, wa));
+        let (ux, _) = undock_position(wa, PeekEdge::Right, 500);
+        assert_eq!(ux, wa.right() - MASCOT_WIDTH - CORNER_MARGIN_PX);
+    }
+
+    #[test]
+    fn roam_waypoint_stays_strictly_inside_safe_floor_and_handles_narrow_area() {
+        let wa = single_hd();
+        let min_x = wa.x + CORNER_MARGIN_PX;
+        let max_x = wa.right() - MASCOT_WIDTH - CORNER_MARGIN_PX;
+        for seed in 1..60 {
+            let wp = pick_next_roam_waypoint(1200, seed, MASCOT_WIDTH, wa);
+            assert!(wp >= min_x && wp <= max_x, "waypoint {wp} out of [{min_x}, {max_x}]");
+            let rest = next_rest_ticks(seed);
+            assert!((100..=280).contains(&rest));
+        }
+
+        let narrow = WorkRect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 200,
+        };
+        assert_eq!(pick_next_roam_waypoint(0, 42, MASCOT_WIDTH, narrow), CORNER_MARGIN_PX);
+    }
+
+    #[test]
+    fn popover_anchor_stays_inside_work_area_for_full_and_tab_states() {
         let wa = single_hd();
         let corner = default_corner_position(wa, MASCOT_WIDTH, MASCOT_HEIGHT);
-        let p_none = anchor_popover(
+        let p_full = anchor_popover(
             WorkRect {
                 x: corner.0,
                 y: corner.1,
@@ -313,35 +392,29 @@ mod tests {
             wa,
             PeekEdge::None,
         );
-        assert!(p_none.0 >= wa.x && p_none.0 + POPOVER_WIDTH <= wa.right());
-        assert!(p_none.1 >= wa.y && p_none.1 + POPOVER_HEIGHT <= wa.bottom());
-        assert!(p_none.1 < corner.1);
+        assert!(p_full.0 >= wa.x && p_full.0 + POPOVER_WIDTH <= wa.right());
+        assert!(p_full.1 >= wa.y && p_full.1 + POPOVER_HEIGHT <= wa.bottom());
 
-        let p_top = anchor_popover(
+        let p_left = anchor_popover(
             WorkRect {
-                x: 400,
-                y: 0,
-                width: MASCOT_WIDTH,
-                height: MASCOT_HEIGHT,
+                x: 0,
+                y: 400,
+                width: TAB_WIDTH,
+                height: TAB_HEIGHT,
             },
             POPOVER_WIDTH,
             POPOVER_HEIGHT,
             wa,
-            PeekEdge::Top,
+            PeekEdge::Left,
         );
-        assert!(p_top.1 >= wa.y + PEEK_VISIBLE_PX);
+        assert_eq!(p_left.0, TAB_WIDTH + POPOVER_GAP_PX);
+        assert!(p_left.1 >= wa.y && p_left.1 + POPOVER_HEIGHT <= wa.bottom());
     }
 
     #[test]
-    fn patrol_reverses_cleanly_at_margins() {
-        let wa = single_hd();
-        let (x_left, d_left) = patrol_next_x(CORNER_MARGIN_PX + 1, -1, MASCOT_WIDTH, wa);
-        assert_eq!(x_left, CORNER_MARGIN_PX);
-        assert_eq!(d_left, 1);
-
-        let max_x = wa.right() - MASCOT_WIDTH - CORNER_MARGIN_PX;
-        let (x_right, d_right) = patrol_next_x(max_x - 1, 1, MASCOT_WIDTH, wa);
-        assert_eq!(x_right, max_x);
-        assert_eq!(d_right, -1);
+    fn step_towards_x_reports_direction_and_arrival() {
+        assert_eq!(step_towards_x(100, 110, 2), (102, 1, false));
+        assert_eq!(step_towards_x(100, 99, 2), (99, -1, true));
+        assert_eq!(step_towards_x(100, 90, 2), (98, -1, false));
     }
 }

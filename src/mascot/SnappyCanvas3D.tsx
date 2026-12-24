@@ -88,12 +88,14 @@ export function SnappyCanvas3D({
     );
     camera.position.set(0, 0.06, 5.45);
 
-    const ambient = new THREE.AmbientLight(0xffffff, 1.35);
-    const key = new THREE.DirectionalLight(0xfffaf2, 1.45);
-    key.position.set(2.4, 3.6, 4.2);
-    const fill = new THREE.DirectionalLight(0xd9e8ff, 0.6);
-    fill.position.set(-2.5, 0.8, 2.5);
-    scene.add(ambient, key, fill);
+    const ambient = new THREE.AmbientLight(0xffffff, 1.28);
+    const key = new THREE.DirectionalLight(0xfffaf2, 1.5);
+    key.position.set(2.4, 3.8, 4.4);
+    const fill = new THREE.DirectionalLight(0xcfe2ff, 0.65);
+    fill.position.set(-2.6, 0.9, 2.6);
+    const rim = new THREE.DirectionalLight(0xeef5ff, 0.95);
+    rim.position.set(-1.6, 2.8, -3.4);
+    scene.add(ambient, key, fill, rim);
 
     const rig = createSnappyRig();
     rig.root.scale.setScalar(0.92);
