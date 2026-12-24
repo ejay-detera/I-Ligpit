@@ -37,6 +37,6 @@ Resolve each question by writing an accepted ADR in [`adr/`](adr/README.md).
 
 | ID | Question | Why it blocks | Status |
 |---|---|---|---|
-| Q1 | Where should `Not sure/` and `_Duplicates/` live by default (inside `Downloads/` vs inside the configured destination root)? | Determines safe move target and user discoverability for Phase 1 | Open (`TBD`) |
-| Q2 | Default starter subject rules (empty onboarding wizard vs sample presets like `Receipts`, `School`, `Screenshots`)? | Shapes first-run UX in Phase 3 | Open (`TBD`) |
+| Q1 | Where should `Not sure/` and `_Duplicates/` live by default? | Resolved: separate `Documents/SnapShelf/` root + notify on `Not sure/` + in-app folder creation | Resolved ([`ADR-0003`](adr/ADR-0003-snapshelf-root-and-starter-presets.md)) |
+| Q2 | Default starter subject rules? | Resolved: `School` and `Screenshots` only (editable and deletable) | Resolved ([`ADR-0003`](adr/ADR-0003-snapshelf-root-and-starter-presets.md)) |
 | Q3 | License & code-signing certificate for public Windows installer distribution? | Required before public SmartScreen-clean releases (Phase 4) | Open (`TBD`) |

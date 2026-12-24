@@ -26,3 +26,4 @@ Primary decision memory for humans and AI agents. Before editing a subsystem, ch
 |---|---|---|---|---|---|
 | `ADR-0001` | [Use Tauri v2 (Rust + React/TS) for SnapShelf MVP](ADR-0001-tauri-v2-desktop-stack.md) | accepted | `src-tauri/`, `src/`, `package.json` | 2026-12-23 | — |
 | `ADR-0002` | [Enforce 100% On-Device Privacy and Non-Destructive File Sorting](ADR-0002-on-device-privacy-and-safe-sorting.md) | accepted | `src-tauri/`, `docs/security.md`, `docs/prd.md` | 2026-12-23 | — |
+| `ADR-0003` | [Separate `SnapShelf/` Root, Review Notifications, and Deletable Starter Presets](ADR-0003-snapshelf-root-and-starter-presets.md) | accepted | `src-tauri/src/config.rs`, `src-tauri/src/mover.rs`, `docs/foundation.md`, `docs/prd.md` | 2026-12-24 | — |

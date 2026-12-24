@@ -45,5 +45,5 @@ PRs touching **CSP, `capabilities/`, path-validation/mover logic, duplicate hand
 | Review | Status | Date / Evidence |
 |---|---|---|
 | Initial privacy & CSP baseline | Set (unverified at runtime) | 2026-12-23 (`src-tauri/tauri.conf.json`) |
-| Path-escape & no-OCR-leak tests | Not run (Phase 1–2) | — |
+| Path-escape & no-OCR-leak tests | Passed (Phase 1 engine) | 2026-12-24 (`cargo test`: `rejects_source_outside_configured_roots`, `rejects_invalid_and_reserved_folder_names`, `ocr_text_is_never_persisted_in_history_json`) |
 | Dependency audit (`pnpm audit` / `cargo audit`) | Not run | — |
