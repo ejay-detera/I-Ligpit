@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { BrandMark } from "../components/Icons";
 import { DropBatchSummary, HistoryEntry, MascotUiState } from "../types";
 import { SnappyCanvas3D } from "./SnappyCanvas3D";
 import { SnappyPose } from "./snappyModel";
@@ -25,7 +24,67 @@ const DEFAULT_MASCOT_STATE: MascotUiState = {
   pending_review_count: 0,
   patrol_dir: -1,
   is_walking: false,
+  pet_state: "idle",
 };
+
+function CroppedFaceTabSvg() {
+  return (
+    <svg
+      className="face-tab-svg"
+      viewBox="0 0 116 120"
+      width="58"
+      height="60"
+      aria-hidden="true"
+    >
+      <rect
+        x="26"
+        y="12"
+        width="22"
+        height="24"
+        rx="6"
+        fill="#F08B33"
+        stroke="#233046"
+        strokeWidth="6.5"
+        strokeLinejoin="round"
+      />
+      <rect
+        x="45"
+        y="5"
+        width="22"
+        height="31"
+        rx="6"
+        fill="#5DC28B"
+        stroke="#233046"
+        strokeWidth="6.5"
+        strokeLinejoin="round"
+      />
+      <rect
+        x="8"
+        y="28"
+        width="100"
+        height="112"
+        rx="26"
+        fill="#6BA5F7"
+        stroke="#233046"
+        strokeWidth="7"
+        strokeLinejoin="round"
+      />
+      <circle cx="40" cy="68" r="10.5" fill="#233046" />
+      <circle cx="44" cy="64" r="3.6" fill="#FFFFFF" />
+      <circle cx="76" cy="68" r="10.5" fill="#233046" />
+      <circle cx="80" cy="64" r="3.6" fill="#FFFFFF" />
+      <ellipse cx="24" cy="84" rx="9" ry="5.5" fill="#FF9EAB" />
+      <ellipse cx="92" cy="84" rx="9" ry="5.5" fill="#FF9EAB" />
+      <path
+        d="M45 84 Q58 97 71 84"
+        fill="none"
+        stroke="#233046"
+        strokeWidth="6.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
 
 export default function MascotApp() {
   const [uiState, setUiState] = useState<MascotUiState>(DEFAULT_MASCOT_STATE);
@@ -124,13 +183,27 @@ export default function MascotApp() {
   const isSideTab = uiState.peek_edge === "left" || uiState.peek_edge === "right";
 
   const pose: SnappyPose = useMemo(() => {
+    if (uiState.pet_state === "dragged") return "dragged";
+    if (uiState.pet_state === "falling") return "falling";
+    if (uiState.pet_state === "landing") return "landing";
     if (dropHover) return "drop_ready";
     if (scanning) return "scanning";
     if (reaction) return reaction;
     if (uiState.paused) return "sleeping";
-    if (uiState.is_walking && !effectiveReducedMotion) return "patrol";
+    if (uiState.pet_state === "sitting") return "sitting";
+    if ((uiState.is_walking || uiState.pet_state === "walking") && !effectiveReducedMotion) {
+      return "patrol";
+    }
     return "standing";
-  }, [dropHover, scanning, reaction, uiState.paused, uiState.is_walking, effectiveReducedMotion]);
+  }, [
+    uiState.pet_state,
+    uiState.paused,
+    uiState.is_walking,
+    dropHover,
+    scanning,
+    reaction,
+    effectiveReducedMotion,
+  ]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -182,10 +255,10 @@ export default function MascotApp() {
   if (isSideTab) {
     return (
       <div
-        className={`side-tab side-tab-${uiState.peek_edge} ${dropHover ? "is-drop-ready" : ""}`}
+        className={`face-tab face-tab-${uiState.peek_edge} ${dropHover ? "is-drop-ready" : ""}`}
         role="button"
         tabIndex={0}
-        aria-label="Snappy side tab. Click to open helper, double-click or drag inward to bring Snappy out."
+        aria-label="Snappy peeking from side edge. Click to open helper, double-click or drag inward to bring him out."
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -196,9 +269,12 @@ export default function MascotApp() {
         onContextMenu={handleContextMenu}
         onKeyDown={handleKeyDown}
       >
-        <BrandMark className="side-tab-face" />
+        <CroppedFaceTabSvg />
         {uiState.pending_review_count > 0 && (
-          <span className="side-tab-dot" aria-label={`${uiState.pending_review_count} items need review`} />
+          <span
+            className="face-tab-dot"
+            aria-label={`${uiState.pending_review_count} items need review`}
+          />
         )}
       </div>
     );
@@ -208,7 +284,7 @@ export default function MascotApp() {
     ? "Drop files to sort with Snappy"
     : uiState.paused
       ? "Snappy (sorting paused). Click to open helper."
-      : "Snappy. Click to open helper, drag to side edge to tuck into a tab, or drop up to 10 files.";
+      : "Snappy. Click to open helper, drag & drop to toss, drag to left or right edge to peek, or drop up to 10 files.";
 
   return (
     <div

@@ -9,6 +9,14 @@ export type MascotMode = "stand" | "patrol";
 
 export type PeekEdge = "none" | "top" | "left" | "right";
 
+export type PetState =
+  | "idle"
+  | "walking"
+  | "sitting"
+  | "dragged"
+  | "falling"
+  | "landing";
+
 export interface MascotPosition {
   x: number;
   y: number;
@@ -38,6 +46,7 @@ export interface MascotUiState {
   pending_review_count: number;
   patrol_dir: number;
   is_walking: boolean;
+  pet_state: PetState;
 }
 
 export interface DropBatchSummary {

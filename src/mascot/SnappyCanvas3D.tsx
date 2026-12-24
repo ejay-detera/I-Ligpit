@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { listen } from "@tauri-apps/api/event";
 import * as THREE from "three";
 import { createSnappyRig, SnappyPose } from "./snappyModel";
 
@@ -86,7 +87,8 @@ export function SnappyCanvas3D({
       0.1,
       20,
     );
-    camera.position.set(0, 0.06, 5.45);
+    // Align feet soles flush with the bottom edge of the 152px transparent window
+    camera.position.set(0, 0.14, 4.46);
 
     const ambient = new THREE.AmbientLight(0xffffff, 1.28);
     const key = new THREE.DirectionalLight(0xfffaf2, 1.5);
@@ -101,6 +103,10 @@ export function SnappyCanvas3D({
     rig.root.scale.setScalar(0.92);
     scene.add(rig.root);
 
+    const unlistenGaze = listen<{ x: number; y: number }>("snapshelf://mascot-gaze", (e) => {
+      gazeRef.current = { x: e.payload.x, y: e.payload.y };
+    });
+
     const onPointerMove = (e: PointerEvent) => {
       const rect = host.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
@@ -109,11 +115,7 @@ export function SnappyCanvas3D({
         y: Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height) * 2 - 1)),
       };
     };
-    const onPointerLeave = () => {
-      gazeRef.current = { x: 0, y: 0 };
-    };
     window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerleave", onPointerLeave);
 
     let rafId = 0;
     let lastDrawMs = 0;
@@ -145,6 +147,9 @@ export function SnappyCanvas3D({
       const curPose = poseRef.current;
       const highFps =
         curPose === "patrol" ||
+        curPose === "dragged" ||
+        curPose === "falling" ||
+        curPose === "landing" ||
         curPose === "drop_ready" ||
         curPose === "scanning" ||
         curPose === "sorted" ||
@@ -160,7 +165,7 @@ export function SnappyCanvas3D({
     return () => {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerleave", onPointerLeave);
+      void unlistenGaze.then((fn) => fn());
       canvas.removeEventListener("webglcontextlost", handleContextLost, false);
       rig.dispose();
       renderer.dispose();

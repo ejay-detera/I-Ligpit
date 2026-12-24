@@ -3,6 +3,10 @@ import * as THREE from "three";
 export type SnappyPose =
   | "standing"
   | "patrol"
+  | "sitting"
+  | "dragged"
+  | "falling"
+  | "landing"
   | "drop_ready"
   | "scanning"
   | "sorted"
@@ -128,10 +132,10 @@ export function createSnappyRig(): SnappyRig {
         depthWrite: false,
       }),
     );
-    const shadowGeo = trackGeo(new THREE.PlaneGeometry(1.9, 0.56));
+    const shadowGeo = trackGeo(new THREE.PlaneGeometry(1.9, 0.44));
     shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
-    shadowMesh.rotation.x = -Math.PI / 2.6;
-    shadowMesh.position.set(0, -1.27, 0.04);
+    shadowMesh.rotation.x = -Math.PI / 2.2;
+    shadowMesh.position.set(0, -1.25, 0.04);
     root.add(shadowMesh);
   }
 
@@ -430,14 +434,66 @@ export function createSnappyRig(): SnappyRig {
 
     switch (pose) {
       case "patrol": {
-        const stride = elapsed * 9.5;
-        bodyY = -0.05 + Math.abs(Math.sin(stride)) * 0.12;
-        bodyRotZ = Math.sin(stride) * 0.09;
-        leftLegX = Math.sin(stride) * 0.65;
-        rightLegX = -Math.sin(stride) * 0.65;
-        leftArmZ = -0.18 + Math.sin(stride) * 0.34;
-        rightArmZ = 0.18 + Math.sin(stride) * 0.34;
+        const stride = elapsed * 10.0;
+        bodyY = -0.05 + Math.abs(Math.sin(stride)) * 0.11;
+        bodyRotZ = Math.sin(stride) * 0.095;
+        leftLegX = Math.sin(stride) * 0.68;
+        rightLegX = -Math.sin(stride) * 0.68;
+        leftArmZ = -0.18 + Math.sin(stride) * 0.36;
+        rightArmZ = 0.18 + Math.sin(stride) * 0.36;
         tabsRotZ = -Math.sin(stride - 0.45) * 0.14;
+        break;
+      }
+      case "sitting": {
+        breath = Math.sin((elapsed * Math.PI * 2) / 3.8) * 0.02;
+        bodyY = -0.22 + breath;
+        scaleY = 0.96 + breath;
+        scaleX = 1.03 - breath * 0.3;
+        bodyRotZ = Math.sin(elapsed * 0.55) * 0.025;
+        leftLegX = -0.95;
+        rightLegX = -0.95;
+        leftLegPivot.position.y = -0.82;
+        rightLegPivot.position.y = -0.82;
+        leftArmZ = 0.12;
+        rightArmZ = -0.12;
+        break;
+      }
+      case "dragged": {
+        bodyY = 0.06;
+        bodyRotZ = Math.sin(elapsed * 5.2) * 0.14;
+        leftLegX = Math.sin(elapsed * 14) * 0.52;
+        rightLegX = -Math.sin(elapsed * 14) * 0.52;
+        leftArmZ = -1.2 + Math.sin(elapsed * 12) * 0.18;
+        rightArmZ = 1.2 - Math.sin(elapsed * 12) * 0.18;
+        tabsRotZ = Math.sin(elapsed * 10) * 0.16;
+        smileMesh.visible = false;
+        openMouthMesh.visible = true;
+        break;
+      }
+      case "falling": {
+        bodyY = 0.08;
+        bodyRotZ = Math.sin(elapsed * 11) * 0.1;
+        bodyRotX = 0.08;
+        scaleY = 1.08;
+        scaleX = 0.93;
+        leftLegX = Math.sin(elapsed * 22) * 0.72;
+        rightLegX = -Math.sin(elapsed * 22) * 0.72;
+        leftArmZ = -1.65;
+        rightArmZ = 1.65;
+        tabsRotZ = Math.sin(elapsed * 18) * 0.22;
+        smileMesh.visible = false;
+        openMouthMesh.visible = true;
+        break;
+      }
+      case "landing": {
+        const t = Math.min(1, stateAge / 0.26);
+        const squash = Math.sin(t * Math.PI) * (1 - t * 0.45);
+        scaleY = 1 - squash * 0.26;
+        scaleX = 1 + squash * 0.24;
+        bodyY = -0.05 - squash * 0.18;
+        leftArmZ = -0.55 * squash;
+        rightArmZ = 0.55 * squash;
+        tabsRotZ = Math.sin(t * Math.PI * 2) * 0.16 * (1 - t);
         break;
       }
       case "drop_ready": {
@@ -511,7 +567,7 @@ export function createSnappyRig(): SnappyRig {
       }
     }
 
-    if (pose !== "sleeping") {
+    if (pose !== "sleeping" && pose !== "sitting") {
       leftLegPivot.position.y = -0.88;
       rightLegPivot.position.y = -0.88;
     }
@@ -535,12 +591,19 @@ export function createSnappyRig(): SnappyRig {
     rightLegPivot.rotation.x = rightLegX;
     docGroup.rotation.x = docRotX;
 
-    // Ground contact shadow responds dynamically to height above floor
+    // Ground contact shadow fades when airborne and widens on landing squash
     if (shadowMesh && shadowMat) {
-      const lift = Math.max(0, bodyY + 0.05);
-      const s = Math.max(0.66, 1 - lift * 0.72);
-      shadowMesh.scale.set(s, s, 1);
-      shadowMat.opacity = Math.max(0.32, 0.72 - lift * 0.85);
+      if (pose === "falling" || pose === "dragged") {
+        shadowMat.opacity = 0.0;
+      } else if (pose === "landing") {
+        shadowMesh.scale.set(1.22, 1.15, 1);
+        shadowMat.opacity = 0.85;
+      } else {
+        const lift = Math.max(0, bodyY + 0.05);
+        const s = Math.max(0.66, 1 - lift * 0.72);
+        shadowMesh.scale.set(s, s, 1);
+        shadowMat.opacity = Math.max(0.32, 0.72 - lift * 0.85);
+      }
     }
   }
 
