@@ -95,6 +95,9 @@ export interface ScanProgress {
   current: number;
   total: number;
   remaining: number;
+  batch_number: number;
+  paused: boolean;
+  auto_continue: boolean;
   current_file: string | null;
   moved: number;
   needs_review: number;
@@ -128,6 +131,17 @@ export interface AppSnapshot {
   shortcut_label: string;
   shortcut_status: string | null;
   autostart_enabled: boolean;
+}
+
+export interface BatchAssignItem {
+  entry_id: string;
+  file_name: string | null;
+}
+
+export interface BatchAssignResult {
+  snapshot: AppSnapshot;
+  moved: number;
+  errors: string[];
 }
 
 export interface AppErrorPayload {
