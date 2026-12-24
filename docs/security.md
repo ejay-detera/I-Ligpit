@@ -29,7 +29,7 @@ Local single-user desktop app (no remote accounts, no multi-tenant backend).
 | Action | Local User (UI) | Webview (untrusted JS) | Remote / Network | Scope |
 |---|:---:|:---:|:---:|---|
 | Trigger move / undo / edit rules | Allow | Conditional (typed IPC only) | Deny | Configured roots only |
-| Delete user file | Deny (manual in Explorer only) | Deny | Deny | Hard invariant (`ADR-0002`) |
+| Delete user file | Manual Recycle-Bin only for `_Duplicates/` (2-step UI confirm) | Deny (path-locked to `_Duplicates/` only) | Deny | Never auto-deleted (`ADR-0002`, `ADR-0006`) |
 | Send outbound HTTP request | Deny | Deny (CSP) | Deny | Hard invariant (`ADR-0002`) |
 
 ## 4. Supply Chain & Input Safety
@@ -48,4 +48,5 @@ PRs touching **CSP, `capabilities/`, path-validation/mover logic, duplicate hand
 | Path-escape & no-OCR-leak tests | Passed (Phase 1–2 engine) | 2026-12-24 (`cargo test`: `rejects_source_outside_configured_roots`, `rejects_invalid_and_reserved_folder_names`, `ocr_text_is_never_persisted_in_history_json`, `returns_error_on_corrupt_pdf_and_none_from_wrapper`, `ocr_returns_error_on_corrupt_image_and_none_from_wrapper`) |
 | OS Drop-to-Sort (`mascot`) → Filesystem | Native Rust `WindowEvent::DragDrop` only (no arbitrary-path JS IPC); caps at 10 files; blocks folders, partials, protected Windows system roots, and `SnapShelf/` self-drops; `user_dropped` Undo refuses silent overwrite | Unit tests (`mover::tests::drop_batch_caps_at_ten_skips_folders_partials_and_system_paths`, `user_dropped_file_sorts_and_undoes_safely_without_overwriting`) |
 | Daily-driver plugins (`dialog`, `global-shortcut`, `autostart`) | Zero new HTTP/telemetry crates in `Cargo.lock`; `autostart` defaults to `false`; learning-loop suggestions read filename stems only (zero OCR text) | Unit tests (`config::tests::watched_dir_validation_*`, `classifier::tests::suggest_keyword_*`) |
+| Async scan, `100 MB` hash cap & manual `_Duplicates/` Recycle Bin delete | `SHFileOperationW` (`FOF_ALLOWUNDO`, Recycle Bin only) strictly canonicalized inside `_Duplicates/`; rejects `..`, folders, and outside paths; zero automatic deletion | Unit & negative tests (`duplicates::tests::bounded_hash_skips_files_exceeding_byte_limit`, `mover::tests::duplicate_move_and_recycle_delete_enforce_duplicates_boundary`, `mover::tests::assign_disk_not_sure_moves_file_and_rejects_path_escape`) |
 | Dependency audit (`pnpm audit` / `cargo audit`) | Not run | — |

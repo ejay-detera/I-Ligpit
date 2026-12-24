@@ -88,6 +88,21 @@ export interface AppConfig {
   shortcut_enabled: boolean;
 }
 
+export interface ScanProgress {
+  active: boolean;
+  kind: string;
+  current: number;
+  total: number;
+  remaining: number;
+  current_file: string | null;
+  moved: number;
+  needs_review: number;
+  duplicate: number;
+  dry_run: number;
+  cancelled: boolean;
+  done: boolean;
+}
+
 export interface HistoryEntry {
   id: string;
   timestamp_ms: number;
@@ -101,6 +116,7 @@ export interface HistoryEntry {
   duplicate_of: string | null;
   undone: boolean;
   user_dropped?: boolean;
+  from_disk?: boolean;
 }
 
 export interface AppSnapshot {

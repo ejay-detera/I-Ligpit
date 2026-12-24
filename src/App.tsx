@@ -32,6 +32,7 @@ import {
   formatIpcError,
   HistoryEntry,
   RulePreviewResult,
+  ScanProgress,
   SubjectRule,
 } from "./types";
 import "./App.css";
@@ -98,6 +99,27 @@ function parseCsv(raw: string): string[] {
     .filter(Boolean);
 }
 
+const PAGE_SIZE = 50;
+
+function formatScanSummary(p: ScanProgress): string {
+  const parts: string[] = [];
+  if (p.moved > 0) parts.push(`${p.moved} sorted`);
+  if (p.dry_run > 0) parts.push(`${p.dry_run} previewed`);
+  if (p.needs_review > 0) parts.push(`${p.needs_review} Not sure`);
+  if (p.duplicate > 0) parts.push(`${p.duplicate} duplicate`);
+  const prefix = p.cancelled
+    ? "Scan cancelled"
+    : p.kind === "not_sure"
+      ? "Re-scan finished"
+      : "Scan finished";
+  if (parts.length === 0) {
+    return p.kind === "not_sure"
+      ? `${prefix} — no files matched current rules.`
+      : `${prefix} — no new files to sort.`;
+  }
+  return `${prefix}: ${parts.join(" · ")}`;
+}
+
 export default function App() {
   const [view, setView] = useState<View>("activity");
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
@@ -107,7 +129,12 @@ export default function App() {
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const [reviewNotice, setReviewNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [postRuleRescanPrompt, setPostRuleRescanPrompt] = useState(false);
+
+  const [activityLimit, setActivityLimit] = useState(PAGE_SIZE);
+  const [reviewLimit, setReviewLimit] = useState(PAGE_SIZE);
+  const [dupLimit, setDupLimit] = useState(PAGE_SIZE);
 
   const [newFolderName, setNewFolderName] = useState("");
   const [folderError, setFolderError] = useState<string | null>(null);
@@ -117,6 +144,11 @@ export default function App() {
   const [assignLearnChecked, setAssignLearnChecked] = useState<Record<string, boolean>>({});
   const [assignLearnKeyword, setAssignLearnKeyword] = useState<Record<string, string>>({});
   const [assignError, setAssignError] = useState<Record<string, string>>({});
+
+  const [dupChoice, setDupChoice] = useState<Record<string, string>>({});
+  const [dupNewFolder, setDupNewFolder] = useState<Record<string, string>>({});
+  const [dupError, setDupError] = useState<Record<string, string>>({});
+  const [dupConfirmDeleteId, setDupConfirmDeleteId] = useState<string | null>(null);
 
   const [sandboxName, setSandboxName] = useState("");
   const [sandboxResult, setSandboxResult] = useState<RulePreviewResult | null>(null);
@@ -165,6 +197,11 @@ export default function App() {
       }),
     );
     unlisteners.push(
+      listen<ScanProgress>("snapshelf://scan-progress", (event) => {
+        setScanProgress(event.payload);
+      }),
+    );
+    unlisteners.push(
       listen<string>("snapshelf://navigate-view", (event) => {
         const target = event.payload;
         if (
@@ -185,7 +222,7 @@ export default function App() {
         const tag = (document.activeElement?.tagName ?? "").toLowerCase();
         if (tag === "input" || tag === "textarea" || tag === "select") return;
         const latest = snapshotRef.current?.history.find(
-          (item) => !item.undone && item.status !== "dry_run",
+          (item) => !item.undone && !item.from_disk && item.status !== "dry_run",
         );
         if (!latest) return;
         e.preventDefault();
@@ -230,21 +267,21 @@ export default function App() {
   }, [sandboxName, snapshot?.config.rules]);
 
   useEffect(() => {
-    if (!snapshot) return;
-    const pending = snapshot.history.filter((e) => e.status === "needs_review" && !e.undone);
+    if (!snapshot || view !== "review") return;
+    const pending = snapshot.history
+      .filter((e) => e.status === "needs_review" && !e.undone)
+      .slice(0, reviewLimit);
     for (const entry of pending) {
       if (assignLearnKeyword[entry.id] !== undefined) continue;
       void invoke<string | null>("suggest_keyword", { fileName: entry.file_name })
         .then((kw) => {
-          if (kw) {
-            setAssignLearnKeyword((prev) =>
-              prev[entry.id] !== undefined ? prev : { ...prev, [entry.id]: kw },
-            );
-          }
+          setAssignLearnKeyword((prev) =>
+            prev[entry.id] !== undefined ? prev : { ...prev, [entry.id]: kw ?? "" },
+          );
         })
         .catch(() => {});
     }
-  }, [snapshot, assignLearnKeyword]);
+  }, [snapshot, view, reviewLimit, assignLearnKeyword]);
 
   async function runCommand(id: string, fn: () => Promise<AppSnapshot>) {
     setBusyId(id);
@@ -259,16 +296,34 @@ export default function App() {
     }
   }
 
+  const isScanning = Boolean(scanProgress?.active);
+
   async function handleScanNow() {
-    setScanning(true);
     setBannerError(null);
     try {
-      const snap = await invoke<AppSnapshot>("scan_now");
-      setSnapshot(snap);
+      const progress = await invoke<ScanProgress>("scan_now");
+      setScanProgress(progress);
     } catch (err) {
       setBannerError(formatIpcError(err));
-    } finally {
-      setScanning(false);
+    }
+  }
+
+  async function handleRescanNotSure() {
+    setBannerError(null);
+    setPostRuleRescanPrompt(false);
+    try {
+      const progress = await invoke<ScanProgress>("rescan_not_sure");
+      setScanProgress(progress);
+    } catch (err) {
+      setBannerError(formatIpcError(err));
+    }
+  }
+
+  async function handleCancelScan() {
+    try {
+      await invoke("cancel_scan");
+    } catch (err) {
+      setBannerError(formatIpcError(err));
     }
   }
 
@@ -324,6 +379,7 @@ export default function App() {
       const snap = await invoke<AppSnapshot>("assign_not_sure_file", {
         entryId: entry.id,
         folderName: target,
+        fileName: entry.file_name,
         learnKeyword: wantsLearn && rawKw ? rawKw : null,
       });
       setSnapshot(snap);
@@ -339,6 +395,65 @@ export default function App() {
       });
     } catch (err) {
       setAssignError((prev) => ({ ...prev, [entry.id]: formatIpcError(err) }));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleAssignDuplicate(entry: HistoryEntry) {
+    const custom = (dupNewFolder[entry.id] ?? "").trim();
+    const selected = dupChoice[entry.id] ?? snapshot?.subject_folders[0] ?? "";
+    const target = custom || selected;
+    if (!target) {
+      setDupError((prev) => ({
+        ...prev,
+        [entry.id]: "Pick an existing folder or type a new folder name.",
+      }));
+      return;
+    }
+    setDupError((prev) => {
+      const next = { ...prev };
+      delete next[entry.id];
+      return next;
+    });
+    setBusyId(entry.id);
+    try {
+      const snap = await invoke<AppSnapshot>("assign_duplicate_file", {
+        entryId: entry.from_disk ? null : entry.id,
+        fileName: entry.file_name,
+        folderName: target,
+      });
+      setSnapshot(snap);
+      setDupNewFolder((prev) => {
+        const next = { ...prev };
+        delete next[entry.id];
+        return next;
+      });
+      setInfoNotice(`Moved "${entry.file_name}" to ${target}/`);
+    } catch (err) {
+      setDupError((prev) => ({ ...prev, [entry.id]: formatIpcError(err) }));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleDeleteDuplicate(entry: HistoryEntry) {
+    setDupError((prev) => {
+      const next = { ...prev };
+      delete next[entry.id];
+      return next;
+    });
+    setBusyId(entry.id);
+    try {
+      const snap = await invoke<AppSnapshot>("delete_duplicate_file", {
+        entryId: entry.from_disk ? null : entry.id,
+        fileName: entry.file_name,
+      });
+      setSnapshot(snap);
+      setDupConfirmDeleteId(null);
+      setInfoNotice(`Moved "${entry.file_name}" to Windows Recycle Bin.`);
+    } catch (err) {
+      setDupError((prev) => ({ ...prev, [entry.id]: formatIpcError(err) }));
     } finally {
       setBusyId(null);
     }
@@ -414,6 +529,9 @@ export default function App() {
       setSnapshot(snap);
       setDraft(EMPTY_DRAFT);
       setRuleFormOpen(false);
+      if (snap.pending_review_count > 0) {
+        setPostRuleRescanPrompt(true);
+      }
     } catch (err) {
       setRuleError(formatIpcError(err));
     } finally {
@@ -605,16 +723,134 @@ export default function App() {
             <h1>{headings[view].title}</h1>
             <p className="header-sub">{headings[view].sub}</p>
           </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!snapshot || snapshot.config.paused || scanning}
-            onClick={() => void handleScanNow()}
-          >
-            <IconRefresh />
-            <span>{scanning ? "Scanning..." : "Scan now"}</span>
-          </button>
+          <div className="row-actions">
+            {view === "review" && reviewEntries.length > 0 && (
+              <button
+                type="button"
+                className="btn"
+                disabled={!snapshot || snapshot.config.paused || isScanning}
+                onClick={() => void handleRescanNotSure()}
+              >
+                <IconRefresh />
+                <span>Re-scan Not sure</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!snapshot || snapshot.config.paused || isScanning}
+              onClick={() => void handleScanNow()}
+            >
+              <IconRefresh />
+              <span>{isScanning ? "Scanning..." : "Scan now"}</span>
+            </button>
+          </div>
         </header>
+
+        {scanProgress?.active && (
+          <div className="banner banner-scan" role="status" aria-live="polite">
+            <div className="scan-progress-main">
+              <div className="scan-progress-top">
+                <span className="scan-progress-title">
+                  {scanProgress.kind === "not_sure"
+                    ? "Re-scanning Not sure..."
+                    : "Scanning watched folders..."}
+                </span>
+                <span className="scan-progress-count">
+                  {scanProgress.total > 0
+                    ? `${scanProgress.current} / ${scanProgress.total}`
+                    : "Listing files..."}
+                  {scanProgress.remaining > 0 ? ` (${scanProgress.remaining} queued after batch)` : ""}
+                </span>
+              </div>
+              <div className="progress-track" aria-hidden="true">
+                <div
+                  className="progress-fill"
+                  style={{
+                    width:
+                      scanProgress.total > 0
+                        ? `${Math.min(100, Math.round((scanProgress.current / scanProgress.total) * 100))}%`
+                        : "12%",
+                  }}
+                />
+              </div>
+              {scanProgress.current_file && (
+                <span className="mono-path scan-current-file">{scanProgress.current_file}</span>
+              )}
+            </div>
+            <button type="button" className="btn" onClick={() => void handleCancelScan()}>
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {scanProgress && scanProgress.done && !scanProgress.active && (
+          <div className="banner banner-info" role="status">
+            <span className="banner-text">
+              <IconCheck />
+              <span>{formatScanSummary(scanProgress)}</span>
+            </span>
+            <div className="row-actions">
+              {scanProgress.remaining > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!snapshot || snapshot.config.paused || isScanning}
+                  onClick={() =>
+                    void (scanProgress.kind === "not_sure"
+                      ? handleRescanNotSure()
+                      : handleScanNow())
+                  }
+                >
+                  <IconRefresh />
+                  <span>
+                    {scanProgress.kind === "not_sure" ? "Re-scan next 50" : "Scan next 50"} (
+                    {scanProgress.remaining} left)
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-quiet"
+                aria-label="Dismiss scan summary"
+                onClick={() => setScanProgress(null)}
+              >
+                <IconClose />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {postRuleRescanPrompt && reviewEntries.length > 0 && !isScanning && (
+          <div className="banner banner-review" role="status">
+            <span className="banner-text">
+              <IconAlert />
+              <span>
+                Rule saved. {reviewEntries.length} file{reviewEntries.length === 1 ? "" : "s"}{" "}
+                waiting in Not sure — re-scan with your updated rules?
+              </span>
+            </span>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!snapshot || snapshot.config.paused}
+                onClick={() => void handleRescanNotSure()}
+              >
+                <IconRefresh />
+                <span>Re-scan Not sure</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-quiet"
+                aria-label="Dismiss re-scan prompt"
+                onClick={() => setPostRuleRescanPrompt(false)}
+              >
+                <IconClose />
+              </button>
+            </div>
+          </div>
+        )}
 
         {snapshot?.config.dry_run && (
           <div className="banner banner-dry" role="status">
@@ -741,8 +977,8 @@ export default function App() {
               </div>
             ) : (
               <div className="row-list">
-                {history.map((entry) => {
-                  const canUndo = !entry.undone && entry.status !== "dry_run";
+                {history.slice(0, activityLimit).map((entry) => {
+                  const canUndo = !entry.undone && !entry.from_disk && entry.status !== "dry_run";
                   return (
                     <div key={entry.id} className="row">
                       <div className="row-main">
@@ -796,6 +1032,18 @@ export default function App() {
                     </div>
                   );
                 })}
+                {history.length > activityLimit && (
+                  <div className="pagination-bar">
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setActivityLimit((n) => n + PAGE_SIZE)}
+                    >
+                      Show {Math.min(PAGE_SIZE, history.length - activityLimit)} more (
+                      {history.length - activityLimit} remaining)
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -809,12 +1057,13 @@ export default function App() {
                 <h2>Nothing waiting in Not sure</h2>
                 <p>
                   When SnapShelf reads a filename or screenshot it cannot match confidently, it
-                  routes the file to SnapShelf/Not sure and notifies you here.
+                  routes the file to {snapshot.config.destination_root}\Not sure and notifies you
+                  here.
                 </p>
               </div>
             ) : (
               <div className="row-list">
-                {reviewEntries.map((entry) => (
+                {reviewEntries.slice(0, reviewLimit).map((entry) => (
                   <div key={entry.id} className="row">
                     <div className="row-main">
                       <div className="row-title-line">
@@ -913,22 +1162,36 @@ export default function App() {
                         <IconFolder />
                         <span>Show</span>
                       </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={busyId === entry.id}
-                        onClick={() =>
-                          void runCommand(entry.id, () =>
-                            invoke<AppSnapshot>("undo_move", { entryId: entry.id }),
-                          )
-                        }
-                      >
-                        <IconUndo />
-                        <span>Undo</span>
-                      </button>
+                      {!entry.from_disk && (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busyId === entry.id}
+                          onClick={() =>
+                            void runCommand(entry.id, () =>
+                              invoke<AppSnapshot>("undo_move", { entryId: entry.id }),
+                            )
+                          }
+                        >
+                          <IconUndo />
+                          <span>Undo</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
+                {reviewEntries.length > reviewLimit && (
+                  <div className="pagination-bar">
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setReviewLimit((n) => n + PAGE_SIZE)}
+                    >
+                      Show {Math.min(PAGE_SIZE, reviewEntries.length - reviewLimit)} more (
+                      {reviewEntries.length - reviewLimit} remaining)
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -941,13 +1204,13 @@ export default function App() {
                 <IconCopy />
                 <h2>No duplicates flagged</h2>
                 <p>
-                  Files with identical SHA-256 content are moved to SnapShelf/_Duplicates and never
-                  deleted automatically.
+                  Files with identical SHA-256 content are moved to{" "}
+                  {snapshot.config.destination_root}\_Duplicates and never deleted automatically.
                 </p>
               </div>
             ) : (
               <div className="row-list">
-                {duplicateEntries.map((entry) => (
+                {duplicateEntries.slice(0, dupLimit).map((entry) => (
                   <div key={entry.id} className="row">
                     <div className="row-main">
                       <div className="row-title-line">
@@ -962,9 +1225,61 @@ export default function App() {
                         <span className="mono-path">Original: {entry.duplicate_of}</span>
                       )}
                       <div className="row-meta">
-                        <span className="mono-path">sha256:{entry.sha256.slice(0, 12)}</span>
+                        {entry.sha256 && (
+                          <span className="mono-path">sha256:{entry.sha256.slice(0, 12)}</span>
+                        )}
                         <span>{formatTime(entry.timestamp_ms)}</span>
                       </div>
+                      <div className="assign-bar" style={{ marginTop: 6 }}>
+                        <label className="sr-only" htmlFor={`dup-select-${entry.id}`}>
+                          Move duplicate {entry.file_name} to folder
+                        </label>
+                        <select
+                          id={`dup-select-${entry.id}`}
+                          className="select"
+                          value={dupChoice[entry.id] ?? snapshot.subject_folders[0] ?? ""}
+                          onChange={(e) =>
+                            setDupChoice((prev) => ({ ...prev, [entry.id]: e.target.value }))
+                          }
+                        >
+                          {snapshot.subject_folders.length === 0 && (
+                            <option value="">No folders yet</option>
+                          )}
+                          {snapshot.subject_folders.map((folder) => (
+                            <option key={folder} value={folder}>
+                              {folder}
+                            </option>
+                          ))}
+                        </select>
+                        <label className="sr-only" htmlFor={`dup-new-folder-${entry.id}`}>
+                          Or new folder for {entry.file_name}
+                        </label>
+                        <input
+                          id={`dup-new-folder-${entry.id}`}
+                          className="input input-sm"
+                          placeholder="Or new folder..."
+                          value={dupNewFolder[entry.id] ?? ""}
+                          onChange={(e) =>
+                            setDupNewFolder((prev) => ({
+                              ...prev,
+                              [entry.id]: e.target.value,
+                            }))
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busyId === entry.id}
+                          onClick={() => void handleAssignDuplicate(entry)}
+                        >
+                          Move here
+                        </button>
+                      </div>
+                      {dupError[entry.id] && (
+                        <p className="inline-error" role="alert">
+                          {dupError[entry.id]}
+                        </p>
+                      )}
                     </div>
                     <div className="row-actions">
                       <button
@@ -975,22 +1290,67 @@ export default function App() {
                         <IconFolder />
                         <span>Show</span>
                       </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={busyId === entry.id}
-                        onClick={() =>
-                          void runCommand(entry.id, () =>
-                            invoke<AppSnapshot>("undo_move", { entryId: entry.id }),
-                          )
-                        }
-                      >
-                        <IconUndo />
-                        <span>Undo</span>
-                      </button>
+                      {!entry.from_disk && (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busyId === entry.id}
+                          onClick={() =>
+                            void runCommand(entry.id, () =>
+                              invoke<AppSnapshot>("undo_move", { entryId: entry.id }),
+                            )
+                          }
+                        >
+                          <IconUndo />
+                          <span>Undo</span>
+                        </button>
+                      )}
+                      {dupConfirmDeleteId === entry.id ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-danger-solid"
+                            disabled={busyId === entry.id}
+                            onClick={() => void handleDeleteDuplicate(entry)}
+                          >
+                            <IconTrash />
+                            <span>Confirm Recycle Bin</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={busyId === entry.id}
+                            onClick={() => setDupConfirmDeleteId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-quiet btn-danger"
+                          disabled={busyId === entry.id}
+                          onClick={() => setDupConfirmDeleteId(entry.id)}
+                        >
+                          <IconTrash />
+                          <span>Delete</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
+                {duplicateEntries.length > dupLimit && (
+                  <div className="pagination-bar">
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setDupLimit((n) => n + PAGE_SIZE)}
+                    >
+                      Show {Math.min(PAGE_SIZE, duplicateEntries.length - dupLimit)} more (
+                      {duplicateEntries.length - dupLimit} remaining)
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -1121,8 +1481,8 @@ export default function App() {
                     <IconSliders />
                     <h2>No sorting rules active</h2>
                     <p>
-                      All incoming non-duplicate files will go to SnapShelf/Not sure until you add a
-                      subject rule.
+                      All incoming non-duplicate files will go to {snapshot.config.destination_root}
+                      \Not sure until you add a subject rule.
                     </p>
                   </div>
                 ) : (
