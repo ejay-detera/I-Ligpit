@@ -21,6 +21,66 @@ pub struct SubjectRule {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MascotMode {
+    #[default]
+    Stand,
+    Patrol,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PeekEdge {
+    #[default]
+    None,
+    Top,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MascotPosition {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MascotConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: MascotMode,
+    #[serde(default)]
+    pub peek_edge: PeekEdge,
+    #[serde(default)]
+    pub position: Option<MascotPosition>,
+    #[serde(default = "default_true")]
+    pub auto_hide_fullscreen: bool,
+    #[serde(default)]
+    pub sound_enabled: bool,
+    #[serde(default)]
+    pub reduced_motion: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for MascotConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: MascotMode::Stand,
+            peek_edge: PeekEdge::None,
+            position: None,
+            auto_hide_fullscreen: true,
+            sound_enabled: false,
+            reduced_motion: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppConfig {
     pub watched_dirs: Vec<PathBuf>,
@@ -28,6 +88,10 @@ pub struct AppConfig {
     pub dry_run: bool,
     pub paused: bool,
     pub rules: Vec<SubjectRule>,
+    #[serde(default)]
+    pub mascot: MascotConfig,
+    #[serde(default)]
+    pub first_run_completed: bool,
 }
 
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
@@ -92,6 +156,8 @@ impl AppConfig {
             dry_run: true,
             paused: false,
             rules: starter_presets(),
+            mascot: MascotConfig::default(),
+            first_run_completed: false,
         }
     }
 
@@ -357,5 +423,37 @@ mod tests {
             enabled: true,
         });
         assert!(matches!(err, Err(AppError::InvalidRule(_))));
+    }
+
+    #[test]
+    fn legacy_config_without_mascot_deserializes_with_defaults() {
+        let raw = r#"{
+            "watched_dirs": [],
+            "destination_root": "C:\\SnapShelf",
+            "dry_run": true,
+            "paused": false,
+            "rules": []
+        }"#;
+        let cfg: AppConfig = serde_json::from_str(raw).unwrap();
+        assert!(cfg.mascot.enabled);
+        assert_eq!(cfg.mascot.mode, MascotMode::Stand);
+        assert_eq!(cfg.mascot.peek_edge, PeekEdge::None);
+        assert!(cfg.mascot.auto_hide_fullscreen);
+        assert!(!cfg.mascot.sound_enabled);
+        assert!(!cfg.first_run_completed);
+    }
+
+    #[test]
+    fn invalid_mascot_mode_string_is_rejected_by_serde() {
+        let bad = r#"{
+            "enabled": true,
+            "mode": "teleport",
+            "peek_edge": "none",
+            "position": null,
+            "auto_hide_fullscreen": true,
+            "sound_enabled": false,
+            "reduced_motion": false
+        }"#;
+        assert!(serde_json::from_str::<MascotConfig>(bad).is_err());
     }
 }

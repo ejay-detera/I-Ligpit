@@ -15,6 +15,7 @@
 | F-05 | 1-Click Undo & Activity History (no OCR text persisted) | Must | partial | `src-tauri/src/history.rs`, `src-tauri/src/mover.rs`, `src/App.tsx` | Rust engine + Undo conflict/no-OCR-leak tests passing; UI Undo wired (`pnpm build` + `impeccable detect` clean); live Tauri click check pending |
 | F-06 | Subject Rules Manager & Tray-First UI (Pause/Resume, Dry-Run, Autostart) | Must | partial | `src-tauri/src/lib.rs`, `src/App.tsx`, `src/App.css` | Rule/preset CRUD verified (`config::tests`); React Operate UI + Windows system tray built (autostart toggle + live visual check pending Phase 4) |
 | F-07 | Cloud AI / LLM Categorization | — | cut | — | Excluded for v1 privacy boundary (`ADR-0002`) |
+| F-08 | Snappy 3D Desktop Mascot, Quick Helper Popover, Batch Drop-to-Sort (max 10) & Brand Refresh | Should | partial | `src-tauri/src/mascot.rs`, `src-tauri/src/mover.rs`, `src/mascot/`, `src/popover/`, `src/assets/snappy-face.svg` | `cargo test` (`mascot::tests`, `mover::tests`, `config::tests`), `pnpm build` clean; live Windows DWM/DPI & WebGL fallback check pending |
 
 ## 2. User Stories & Acceptance Criteria
 

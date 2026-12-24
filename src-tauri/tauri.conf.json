@@ -12,9 +12,11 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "SnapShelf",
         "width": 960,
-        "height": 640
+        "height": 640,
+        "visible": false
       }
     ],
     "security": {

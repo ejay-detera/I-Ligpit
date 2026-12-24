@@ -18,6 +18,7 @@ pub enum AppError {
     HistoryEntryNotFound(String),
     Watcher(String),
     StateLock(String),
+    InvalidMascotConfig(String),
 }
 
 impl AppError {
@@ -48,7 +49,8 @@ impl fmt::Display for AppError {
             | Self::UndoConflict(m)
             | Self::HistoryEntryNotFound(m)
             | Self::Watcher(m)
-            | Self::StateLock(m) => write!(f, "{m}"),
+            | Self::StateLock(m)
+            | Self::InvalidMascotConfig(m) => write!(f, "{m}"),
         }
     }
 }

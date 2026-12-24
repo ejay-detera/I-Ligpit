@@ -8,7 +8,7 @@
 
 | Boundary | Enforcement mechanism | Verified by |
 |---|---|---|
-| React webview → Rust core | Typed Tauri `invoke` commands + minimal `src-tauri/capabilities/default.json` | Phase 1 review |
+| React webview → Rust core | Typed Tauri `invoke` commands + scoped allowlists (`default.json`, `mascot.json`, `popover.json`) | Phase 1–4 review (`ADR-0004`) |
 | Webview → Network | Production CSP in `src-tauri/tauri.conf.json`: `connect-src 'self' ipc: http://ipc.localhost` | Config set (Phase 0); runtime check pending Phase 3 |
 | Rust backend → Network | **No HTTP client crates** permitted in `src-tauri/Cargo.toml` | PR review / `Cargo.lock` inspection |
 | Rust backend → Filesystem | Canonicalize paths; restrict moves strictly to configured source & destination roots; reject `..`/symlink escapes; never auto-delete | Negative tests planned (Phase 1) |
@@ -46,4 +46,5 @@ PRs touching **CSP, `capabilities/`, path-validation/mover logic, duplicate hand
 |---|---|---|
 | Initial privacy & CSP baseline | Set (unverified at runtime) | 2026-12-23 (`src-tauri/tauri.conf.json`) |
 | Path-escape & no-OCR-leak tests | Passed (Phase 1–2 engine) | 2026-12-24 (`cargo test`: `rejects_source_outside_configured_roots`, `rejects_invalid_and_reserved_folder_names`, `ocr_text_is_never_persisted_in_history_json`, `returns_error_on_corrupt_pdf_and_none_from_wrapper`, `ocr_returns_error_on_corrupt_image_and_none_from_wrapper`) |
+| OS Drop-to-Sort (`mascot`) → Filesystem | Native Rust `WindowEvent::DragDrop` only (no arbitrary-path JS IPC); caps at 10 files; blocks folders, partials, protected Windows system roots, and `SnapShelf/` self-drops; `user_dropped` Undo refuses silent overwrite | Unit tests (`mover::tests::drop_batch_caps_at_ten_skips_folders_partials_and_system_paths`, `user_dropped_file_sorts_and_undoes_safely_without_overwriting`) |
 | Dependency audit (`pnpm audit` / `cargo audit`) | Not run | — |

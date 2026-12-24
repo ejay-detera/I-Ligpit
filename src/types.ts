@@ -5,6 +5,50 @@ export type ActionStatus =
   | "needs_review"
   | "undone";
 
+export type MascotMode = "stand" | "patrol";
+
+export type PeekEdge = "none" | "top" | "left" | "right";
+
+export interface MascotPosition {
+  x: number;
+  y: number;
+}
+
+export interface MascotConfig {
+  enabled: boolean;
+  mode: MascotMode;
+  peek_edge: PeekEdge;
+  position: MascotPosition | null;
+  auto_hide_fullscreen: boolean;
+  sound_enabled: boolean;
+  reduced_motion: boolean;
+}
+
+export interface MascotUiState {
+  enabled: boolean;
+  mode: MascotMode;
+  peek_edge: PeekEdge;
+  peek_expanded: boolean;
+  hidden_for_fullscreen: boolean;
+  sound_enabled: boolean;
+  reduced_motion: boolean;
+  paused: boolean;
+  dry_run: boolean;
+  pending_review_count: number;
+}
+
+export interface DropBatchSummary {
+  processed: number;
+  moved: number;
+  needs_review: number;
+  duplicate: number;
+  dry_run: number;
+  skipped_folders: number;
+  skipped_over_limit: number;
+  skipped_invalid: number;
+  errors: string[];
+}
+
 export interface SubjectRule {
   id: string;
   name: string;
@@ -20,6 +64,8 @@ export interface AppConfig {
   dry_run: boolean;
   paused: boolean;
   rules: SubjectRule[];
+  mascot: MascotConfig;
+  first_run_completed: boolean;
 }
 
 export interface HistoryEntry {
@@ -34,6 +80,7 @@ export interface HistoryEntry {
   rule_id: string | null;
   duplicate_of: string | null;
   undone: boolean;
+  user_dropped?: boolean;
 }
 
 export interface AppSnapshot {
