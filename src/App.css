@@ -527,11 +527,39 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
+.pagination-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
 .pagination-controls {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+.pagination-jump {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pagination-jump-input {
+  width: 56px;
+  padding: 4px 7px;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  appearance: textfield;
+}
+
+.pagination-jump-input::-webkit-outer-spin-button,
+.pagination-jump-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 .pagination-num {

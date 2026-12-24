@@ -156,47 +156,80 @@ function PaginationBar({
   total: number;
   onPageChange: (next: number) => void;
 }) {
+  const [jumpInput, setJumpInput] = useState("");
   if (totalPages <= 1) return null;
   const nums = buildPageNumbers(page, totalPages);
+
+  function handleJump(e: React.FormEvent) {
+    e.preventDefault();
+    const parsed = Number.parseInt(jumpInput.trim(), 10);
+    if (Number.isNaN(parsed)) return;
+    const target = Math.min(Math.max(1, parsed), totalPages);
+    setJumpInput("");
+    onPageChange(target);
+  }
+
   return (
     <nav className="pagination-bar" aria-label="Pagination">
       <span className="pagination-summary">
         Showing {start}–{end} of {total}
       </span>
-      <div className="pagination-controls">
-        <button
-          type="button"
-          className="btn btn-sm"
-          disabled={page <= 1}
-          onClick={() => onPageChange(page - 1)}
-        >
-          Previous
-        </button>
-        {nums.map((item, idx) =>
-          item === "ellipsis" ? (
-            <span key={`e-${idx}`} className="pagination-ellipsis" aria-hidden="true">
-              …
-            </span>
-          ) : (
-            <button
-              key={item}
-              type="button"
-              className={`btn btn-sm pagination-num ${item === page ? "btn-primary" : "btn-quiet"}`}
-              aria-current={item === page ? "page" : undefined}
-              onClick={() => onPageChange(item)}
-            >
-              {item}
-            </button>
-          ),
-        )}
-        <button
-          type="button"
-          className="btn btn-sm"
-          disabled={page >= totalPages}
-          onClick={() => onPageChange(page + 1)}
-        >
-          Next
-        </button>
+      <div className="pagination-right">
+        <div className="pagination-controls">
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={page <= 1}
+            onClick={() => onPageChange(page - 1)}
+          >
+            Previous
+          </button>
+          {nums.map((item, idx) =>
+            item === "ellipsis" ? (
+              <span key={`e-${idx}`} className="pagination-ellipsis" aria-hidden="true">
+                …
+              </span>
+            ) : (
+              <button
+                key={item}
+                type="button"
+                className={`btn btn-sm pagination-num ${item === page ? "btn-primary" : "btn-quiet"}`}
+                aria-current={item === page ? "page" : undefined}
+                onClick={() => onPageChange(item)}
+              >
+                {item}
+              </button>
+            ),
+          )}
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={page >= totalPages}
+            onClick={() => onPageChange(page + 1)}
+          >
+            Next
+          </button>
+        </div>
+        <form className="pagination-jump" noValidate onSubmit={handleJump}>
+          <label className="pagination-summary" htmlFor={`page-jump-${total}-${page}`}>
+            Go to
+          </label>
+          <input
+            id={`page-jump-${total}-${page}`}
+            type="number"
+            min={1}
+            max={totalPages}
+            inputMode="numeric"
+            className="input pagination-jump-input"
+            placeholder={String(page)}
+            aria-label={`Jump to page (1 to ${totalPages})`}
+            value={jumpInput}
+            onChange={(e) => setJumpInput(e.target.value)}
+          />
+          <button type="submit" className="btn btn-sm" disabled={!jumpInput.trim()}>
+            Go
+          </button>
+        </form>
       </div>
     </nav>
   );
