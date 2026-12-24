@@ -16,11 +16,59 @@ const baseProps = {
 
 export function BrandMark({ className }: IconProps) {
   return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-      <rect x="3" y="4" width="18" height="16" rx="3" />
-      <path d="M3 12h18" />
-      <path d="M9 8h6" />
-      <path d="M8 16h8" />
+    <svg
+      width="24"
+      height="24"
+      viewBox="0 0 128 128"
+      className={className}
+      aria-hidden="true"
+    >
+      <rect
+        x="30"
+        y="13"
+        width="23"
+        height="25"
+        rx="6"
+        fill="#F08B33"
+        stroke="#233046"
+        strokeWidth="6.5"
+        strokeLinejoin="round"
+      />
+      <rect
+        x="50"
+        y="6"
+        width="23"
+        height="32"
+        rx="6"
+        fill="#5DC28B"
+        stroke="#233046"
+        strokeWidth="6.5"
+        strokeLinejoin="round"
+      />
+      <rect
+        x="13"
+        y="29"
+        width="102"
+        height="87"
+        rx="26"
+        fill="#6BA5F7"
+        stroke="#233046"
+        strokeWidth="7"
+        strokeLinejoin="round"
+      />
+      <circle cx="46" cy="69" r="10.5" fill="#233046" />
+      <circle cx="50" cy="65" r="3.6" fill="#FFFFFF" />
+      <circle cx="82" cy="69" r="10.5" fill="#233046" />
+      <circle cx="86" cy="65" r="3.6" fill="#FFFFFF" />
+      <ellipse cx="30" cy="84" rx="9" ry="5.5" fill="#FF9EAB" />
+      <ellipse cx="98" cy="84" rx="9" ry="5.5" fill="#FF9EAB" />
+      <path
+        d="M51 84 Q64 97 77 84"
+        fill="none"
+        stroke="#233046"
+        strokeWidth="6.5"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }

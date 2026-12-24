@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Snappy">
+  <rect x="30" y="13" width="23" height="25" rx="6" fill="#F08B33" stroke="#233046" stroke-width="6.5" stroke-linejoin="round" />
+  <rect x="50" y="6" width="23" height="32" rx="6" fill="#5DC28B" stroke="#233046" stroke-width="6.5" stroke-linejoin="round" />
+  <rect x="13" y="29" width="102" height="87" rx="26" fill="#6BA5F7" stroke="#233046" stroke-width="7" stroke-linejoin="round" />
+  <circle cx="46" cy="69" r="10.5" fill="#233046" />
+  <circle cx="50" cy="65" r="3.6" fill="#FFFFFF" />
+  <circle cx="82" cy="69" r="10.5" fill="#233046" />
+  <circle cx="86" cy="65" r="3.6" fill="#FFFFFF" />
+  <ellipse cx="30" cy="84" rx="9" ry="5.5" fill="#FF9EAB" />
+  <ellipse cx="98" cy="84" rx="9" ry="5.5" fill="#FF9EAB" />
+  <path d="M51 84 Q64 97 77 84" fill="none" stroke="#233046" stroke-width="6.5" stroke-linecap="round" />
+</svg>

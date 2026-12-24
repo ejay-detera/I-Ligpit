@@ -26,6 +26,8 @@ pub struct HistoryEntry {
     pub rule_id: Option<String>,
     pub duplicate_of: Option<PathBuf>,
     pub undone: bool,
+    #[serde(default)]
+    pub user_dropped: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -87,6 +89,7 @@ mod tests {
             rule_id: None,
             duplicate_of: None,
             undone: false,
+            user_dropped: false,
         });
         assert_eq!(store.pending_review_count(), 1);
         store.save(&file).unwrap();

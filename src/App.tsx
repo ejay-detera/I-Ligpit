@@ -21,6 +21,7 @@ import {
   IconTrash,
   IconUndo,
 } from "./components/Icons";
+import { ToggleSwitch } from "./components/ToggleSwitch";
 import {
   ActionStatus,
   AppErrorPayload,
@@ -144,6 +145,15 @@ export default function App() {
     unlisteners.push(
       listen<AppErrorPayload>("snapshelf://error", (event) => {
         setBannerError(event.payload.message);
+      }),
+    );
+    unlisteners.push(
+      listen<string>("snapshelf://navigate-view", (event) => {
+        const target = event.payload;
+        if (target === "activity" || target === "review" || target === "duplicates" || target === "rules") {
+          setView(target);
+          if (target === "review") setReviewNotice(null);
+        }
       }),
     );
 
@@ -382,19 +392,48 @@ export default function App() {
             <span>{snapshot?.config.paused ? "Resume sorting" : "Pause sorting"}</span>
           </button>
 
-          <label className="toggle-row">
-            <span>Dry-run preview</span>
-            <input
-              type="checkbox"
+          <div className="toggle-row">
+            <label htmlFor="sb-dry-run">Dry-run preview</label>
+            <ToggleSwitch
+              id="sb-dry-run"
               checked={snapshot?.config.dry_run ?? true}
               disabled={!snapshot || busyId === "dry-run"}
-              onChange={(e) =>
+              onChange={(checked) =>
                 void runCommand("dry-run", () =>
-                  invoke<AppSnapshot>("set_dry_run", { enabled: e.target.checked }),
+                  invoke<AppSnapshot>("set_dry_run", { enabled: checked }),
                 )
               }
             />
-          </label>
+          </div>
+
+          <div className="toggle-row">
+            <label htmlFor="sb-show-snappy">Show Snappy</label>
+            <ToggleSwitch
+              id="sb-show-snappy"
+              checked={snapshot?.config.mascot?.enabled ?? true}
+              disabled={!snapshot || busyId === "mascot"}
+              onChange={(checked) =>
+                void runCommand("mascot", () =>
+                  invoke<AppSnapshot>("set_mascot_settings", { enabled: checked }),
+                )
+              }
+            />
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-quiet"
+            style={{ justifyContent: "flex-start", padding: "4px 2px", fontSize: "0.8125rem" }}
+            disabled={!snapshot}
+            onClick={() =>
+              void invoke("open_destination_root").catch((err) =>
+                setBannerError(formatIpcError(err)),
+              )
+            }
+          >
+            <IconFolder />
+            <span>Open SnapShelf folder</span>
+          </button>
 
           <div className="privacy-line">
             <IconLock />
@@ -874,22 +913,20 @@ export default function App() {
                           </div>
                         </div>
                         <div className="row-actions">
-                          <label className="toggle-row">
-                            <input
-                              type="checkbox"
-                              aria-label={`Enable ${rule.name}`}
+                          <div className="toggle-row">
+                            <ToggleSwitch
+                              label={`Enable ${rule.name}`}
                               checked={rule.enabled}
                               disabled={busyId === rule.id}
-                              onChange={(e) =>
+                              onChange={(checked) =>
                                 void runCommand(rule.id, () =>
                                   invoke<AppSnapshot>("update_rule", {
-                                    rule: { ...rule, enabled: e.target.checked },
+                                    rule: { ...rule, enabled: checked },
                                   }),
                                 )
                               }
                             />
-                            <span>{rule.enabled ? "On" : "Off"}</span>
-                          </label>
+                          </div>
                           <button
                             type="button"
                             className="btn btn-quiet"

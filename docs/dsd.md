@@ -10,6 +10,7 @@
 |---|---|---|---|---|
 | Main Window (Activity / Rules / Review) | `Operate` | Student glancing at sorted files, reviewing `Not sure/` & `_Duplicates/`, editing subject rules | `Undo` (on Activity rows) / `Add rule` (on Rules) | Zero panic; instant confidence what moved and why |
 | System Tray Menu | `Operate` | Student mid-class needing fast toggle | `Pause / Resume` or `Open SnapShelf` | One click, zero focus disruption |
+| Snappy Mascot & Quick Helper Popover | `Operate` (companion) | Student working across apps wanting glanceable status, quick Undo, or drag-and-drop sorting | `Open full app` (popover) / drop file onto Snappy | Instant helper access; hides cleanly on blur or fullscreen |
 
 ## 2. Hard Floor — Anti-Slop Bans (Don't → Do)
 
@@ -39,7 +40,7 @@ Every UI screen and component must clear this floor. Intentional exceptions must
 
 **States, Motion & Touch**
 - Don't ship happy-path-only screenshots → **Do** handle loading, empty, error, permission-denied, missing-folder, and undo-conflict states visibly.
-- Don't add decorative looping animations → **Do** animate state transitions and undo feedback subtly (respect `prefers-reduced-motion`).
+- Don't add decorative looping animations → **Do** animate state transitions and undo feedback subtly (respect `prefers-reduced-motion`). *Scoped exception (`ADR-0004`):* the `mascot` companion window uses calm idle breathing and brief reaction animations gated by `prefers-reduced-motion`, fullscreen auto-tuck, `0 FPS` sleep when hidden/paused, and a 1-click Hide/Disable toggle.
 - Don't ship cramped controls or keyboard traps → **Do** support keyboard navigation, visible focus rings, and generous hit targets.
 
 ## 3. Creative Freedom Above the Floor

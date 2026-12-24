@@ -4,6 +4,7 @@ use crate::duplicates::{sha256_file, HashIndex};
 use crate::error::{AppError, AppResult};
 use crate::history::{ActionStatus, HistoryEntry, HistoryStore};
 use crate::watcher::{is_lock_error, should_ignore_file};
+use serde::Serialize;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,169 @@ use std::thread;
 use std::time::Duration;
 
 const MOVE_RETRY_ATTEMPTS: usize = 4;
+pub const MAX_DROP_BATCH: usize = 10;
+pub const MAX_EXTRACT_WORKERS: usize = 4;
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct DropBatchSummary {
+    pub processed: usize,
+    pub moved: usize,
+    pub needs_review: usize,
+    pub duplicate: usize,
+    pub dry_run: usize,
+    pub skipped_folders: usize,
+    pub skipped_over_limit: usize,
+    pub skipped_invalid: usize,
+    pub errors: Vec<String>,
+}
+
+pub fn is_protected_system_path(path: &Path) -> bool {
+    let lower = clean_path(path.to_path_buf())
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    let trimmed = lower.trim_end_matches('\\');
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        return true;
+    }
+    let blocked_prefixes = [
+        r"c:\windows",
+        r"c:\program files",
+        r"c:\program files (x86)",
+        r"c:\programdata",
+        r"c:\$recycle.bin",
+        r"c:\system volume information",
+    ];
+    for prefix in blocked_prefixes {
+        if trimmed == prefix || trimmed.starts_with(&format!("{prefix}\\")) {
+            return true;
+        }
+    }
+    if trimmed.contains(r"\appdata\local\temp\") {
+        return false;
+    }
+    trimmed.contains(r"\appdata\local\")
+        || trimmed.contains(r"\appdata\roaming\")
+        || trimmed.contains(r"\appdata\locallow\")
+        || trimmed.ends_with(r"\appdata")
+}
+
+pub fn filter_dropped_paths(paths: &[PathBuf], config: &AppConfig) -> (Vec<PathBuf>, DropBatchSummary) {
+    let mut summary = DropBatchSummary::default();
+    let mut accepted = Vec::new();
+    let dest_root_canon = fs::canonicalize(&config.destination_root)
+        .ok()
+        .map(clean_path);
+
+    for path in paths {
+        if path.is_dir() {
+            summary.skipped_folders += 1;
+            continue;
+        }
+        if !path.is_file() || should_ignore_file(path) || is_protected_system_path(path) {
+            summary.skipped_invalid += 1;
+            continue;
+        }
+        let Ok(src_canon) = fs::canonicalize(path).map(clean_path) else {
+            summary.skipped_invalid += 1;
+            continue;
+        };
+        if is_protected_system_path(&src_canon) {
+            summary.skipped_invalid += 1;
+            continue;
+        }
+        if let Some(ref dest_root) = dest_root_canon
+            && src_canon.starts_with(dest_root)
+        {
+            summary.skipped_invalid += 1;
+            continue;
+        }
+        if accepted.contains(&src_canon) {
+            continue;
+        }
+        if accepted.len() >= MAX_DROP_BATCH {
+            summary.skipped_over_limit += 1;
+            continue;
+        }
+        accepted.push(src_canon);
+    }
+
+    (accepted, summary)
+}
+
+pub struct PreparedDropItem {
+    pub src: PathBuf,
+    pub sha256: Option<String>,
+    pub extracted_text: Option<String>,
+    pub error: Option<String>,
+}
+
+pub fn prepare_drop_batch<F>(
+    paths: &[PathBuf],
+    rules: &[crate::config::SubjectRule],
+    extract_fn: F,
+) -> Vec<PreparedDropItem>
+where
+    F: Fn(&Path) -> Option<String> + Sync,
+{
+    let mut results: Vec<Option<PreparedDropItem>> = (0..paths.len()).map(|_| None).collect();
+    let chunks: Vec<(usize, &PathBuf)> = paths.iter().enumerate().collect();
+
+    for group in chunks.chunks(MAX_EXTRACT_WORKERS) {
+        thread::scope(|scope| {
+            let handles: Vec<_> = group
+                .iter()
+                .map(|(idx, path)| {
+                    let extract_ref = &extract_fn;
+                    let path_ref = path.as_path();
+                    let idx_val = *idx;
+                    scope.spawn(move || {
+                        let hash = match sha256_file(path_ref) {
+                            Ok(h) => h,
+                            Err(err) => {
+                                return (
+                                    idx_val,
+                                    PreparedDropItem {
+                                        src: path_ref.to_path_buf(),
+                                        sha256: None,
+                                        extracted_text: None,
+                                        error: Some(err.to_string()),
+                                    },
+                                );
+                            }
+                        };
+                        let needs_content = matches!(
+                            classify_file(path_ref, rules, None),
+                            ClassifyOutcome::NotSure { .. }
+                        );
+                        let extracted = if needs_content {
+                            extract_ref(path_ref)
+                        } else {
+                            None
+                        };
+                        (
+                            idx_val,
+                            PreparedDropItem {
+                                src: path_ref.to_path_buf(),
+                                sha256: Some(hash),
+                                extracted_text: extracted,
+                                error: None,
+                            },
+                        )
+                    })
+                })
+                .collect();
+
+            for handle in handles {
+                if let Ok((idx_val, item)) = handle.join() {
+                    results[idx_val] = Some(item);
+                }
+            }
+        });
+    }
+
+    results.into_iter().flatten().collect()
+}
 
 pub fn clean_path(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
@@ -159,11 +323,58 @@ pub fn process_file_with<F>(
 where
     F: FnOnce() -> Option<String>,
 {
+    process_file_inner(src, config, hash_index, history, false, None, extract_text)
+}
+
+pub fn process_dropped_file_with<F>(
+    src: &Path,
+    config: &AppConfig,
+    hash_index: &mut HashIndex,
+    history: &mut HistoryStore,
+    precomputed_hash: Option<String>,
+    extract_text: F,
+) -> AppResult<Option<HistoryEntry>>
+where
+    F: FnOnce() -> Option<String>,
+{
+    process_file_inner(
+        src,
+        config,
+        hash_index,
+        history,
+        true,
+        precomputed_hash,
+        extract_text,
+    )
+}
+
+fn process_file_inner<F>(
+    src: &Path,
+    config: &AppConfig,
+    hash_index: &mut HashIndex,
+    history: &mut HistoryStore,
+    user_dropped: bool,
+    precomputed_hash: Option<String>,
+    extract_text: F,
+) -> AppResult<Option<HistoryEntry>>
+where
+    F: FnOnce() -> Option<String>,
+{
     if !src.is_file() || should_ignore_file(src) {
         return Ok(None);
     }
     config.ensure_system_dirs()?;
-    let src_canon = ensure_source_allowed(config, src)?;
+    let src_canon = if user_dropped {
+        let canon = clean_path(
+            fs::canonicalize(src).map_err(|e| AppError::io("canonicalize dropped file", e))?,
+        );
+        if is_protected_system_path(&canon) {
+            return Err(AppError::path_escape(&canon));
+        }
+        canon
+    } else {
+        ensure_source_allowed(config, src)?
+    };
     let dest_root_canon = clean_path(
         fs::canonicalize(&config.destination_root)
             .map_err(|e| AppError::io("canonicalize SnapShelf root", e))?,
@@ -177,7 +388,10 @@ where
         .ok_or_else(|| AppError::FileNotFound("Source path has no filename".to_string()))?
         .to_string_lossy()
         .into_owned();
-    let hash = sha256_file(&src_canon)?;
+    let hash = match precomputed_hash {
+        Some(h) => h,
+        None => sha256_file(&src_canon)?,
+    };
 
     let (target_dir, status, reason, rule_id, duplicate_of) =
         if let Some(original) = hash_index.find_existing_original(&hash, &src_canon) {
@@ -271,6 +485,7 @@ where
         rule_id,
         duplicate_of,
         undone: false,
+        user_dropped,
     };
     history.push(entry.clone());
     Ok(Some(entry))
@@ -310,13 +525,19 @@ pub fn undo_entry(
         .source_path
         .parent()
         .ok_or_else(|| AppError::path_escape(&entry.source_path))?;
-    let mut allowed = config.watched_dirs.clone();
-    allowed.push(config.destination_root.clone());
-    let source_allowed = allowed
-        .iter()
-        .any(|root| root.exists() && ensure_within_root(root, source_parent).is_ok());
-    if !source_allowed {
-        return Err(AppError::path_escape(&entry.source_path));
+    if entry.user_dropped {
+        if is_protected_system_path(&entry.source_path) || !source_parent.is_dir() {
+            return Err(AppError::path_escape(&entry.source_path));
+        }
+    } else {
+        let mut allowed = config.watched_dirs.clone();
+        allowed.push(config.destination_root.clone());
+        let source_allowed = allowed
+            .iter()
+            .any(|root| root.exists() && ensure_within_root(root, source_parent).is_ok());
+        if !source_allowed {
+            return Err(AppError::path_escape(&entry.source_path));
+        }
     }
 
     safe_move_file(&entry.destination_path, &entry.source_path)?;
@@ -524,5 +745,107 @@ mod tests {
         history.save(&hist_path).unwrap();
         let raw = fs::read_to_string(&hist_path).unwrap();
         assert!(!raw.contains("my-bank-password-12345"));
+    }
+
+    #[test]
+    fn drop_batch_caps_at_ten_skips_folders_partials_and_system_paths() {
+        let (tmp, _downloads, cfg) = setup_env();
+        let desktop = tmp.path().join("Desktop");
+        let sub = desktop.join("Folder");
+        fs::create_dir_all(&sub).unwrap();
+        fs::create_dir_all(&cfg.destination_root).unwrap();
+        let inside_dest = cfg.destination_root.join("already_here.pdf");
+        fs::write(&inside_dest, b"x").unwrap();
+        let partial = desktop.join("dl.pdf.crdownload");
+        fs::write(&partial, b"partial").unwrap();
+
+        let mut raw_paths = vec![sub, inside_dest, partial, PathBuf::from(r"C:\Windows\System32\cmd.exe")];
+        for i in 0..14 {
+            let p = desktop.join(format!("lecture_{i}.pdf"));
+            fs::write(&p, format!("data-{i}")).unwrap();
+            raw_paths.push(p);
+        }
+
+        let (accepted, summary) = filter_dropped_paths(&raw_paths, &cfg);
+        assert_eq!(accepted.len(), MAX_DROP_BATCH);
+        assert_eq!(summary.skipped_folders, 1);
+        assert_eq!(summary.skipped_over_limit, 4);
+        assert_eq!(summary.skipped_invalid, 3);
+        assert!(is_protected_system_path(Path::new(
+            r"C:\Users\demo\AppData\Roaming\SnapShelf\config.json"
+        )));
+        assert!(is_protected_system_path(Path::new(
+            r"C:\Users\demo\AppData\Local\Programs\tool.exe"
+        )));
+        assert!(is_protected_system_path(Path::new(
+            r"C:\Program Files\Tool\readme.txt"
+        )));
+    }
+
+    #[test]
+    fn user_dropped_file_sorts_and_undoes_safely_without_overwriting() {
+        let (tmp, _downloads, cfg) = setup_env();
+        let desktop = tmp.path().join("Desktop");
+        fs::create_dir_all(&desktop).unwrap();
+        let file = desktop.join("IT-301_lecture_drop.pdf");
+        fs::write(&file, b"dropped bytes").unwrap();
+
+        let mut index = HashIndex::default();
+        let mut history = HistoryStore::default();
+        let entry = process_dropped_file_with(&file, &cfg, &mut index, &mut history, None, || None)
+            .unwrap()
+            .unwrap();
+        assert!(entry.user_dropped);
+        assert_eq!(entry.status, ActionStatus::Moved);
+        assert!(!file.exists());
+        assert!(entry.destination_path.exists());
+
+        fs::write(&file, b"new occupying file").unwrap();
+        assert!(matches!(
+            undo_entry(&entry.id, &cfg, &mut index, &mut history),
+            Err(AppError::UndoConflict(_))
+        ));
+        fs::remove_file(&file).unwrap();
+        let undone = undo_entry(&entry.id, &cfg, &mut index, &mut history).unwrap();
+        assert_eq!(undone.status, ActionStatus::Undone);
+        assert!(file.exists());
+    }
+
+    #[test]
+    fn prepare_drop_batch_skips_extraction_for_filename_matches_and_drops_ocr_text() {
+        let (tmp, _downloads, cfg) = setup_env();
+        let f_match = tmp.path().join("midterm_notes.pdf");
+        let f_unsure = tmp.path().join("mystery.pdf");
+        fs::write(&f_match, b"filename match").unwrap();
+        fs::write(&f_unsure, b"needs content").unwrap();
+
+        let called = std::sync::atomic::AtomicUsize::new(0);
+        let prepared = prepare_drop_batch(&[f_match, f_unsure], &cfg.rules, |_p| {
+            called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some("secret-token-xyz lecture".to_string())
+        });
+        assert_eq!(prepared.len(), 2);
+        assert_eq!(called.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(prepared[0].extracted_text.is_none());
+        assert!(prepared[1].extracted_text.is_some());
+
+        let mut index = HashIndex::default();
+        let mut history = HistoryStore::default();
+        for item in prepared {
+            let text = item.extracted_text;
+            let _ = process_dropped_file_with(
+                &item.src,
+                &cfg,
+                &mut index,
+                &mut history,
+                item.sha256,
+                || text,
+            )
+            .unwrap();
+        }
+        let hist_path = tmp.path().join("history.json");
+        history.save(&hist_path).unwrap();
+        let raw = fs::read_to_string(&hist_path).unwrap();
+        assert!(!raw.contains("secret-token-xyz"));
     }
 }
