@@ -47,6 +47,6 @@ pnpm tauri build
 
 | # | Item | Impact | Owner | Status |
 |---|---|---|---|---|
-| 1 | Phase 1–2 Rust engine, PDF extraction & Windows OCR complete; `src/App.tsx` still renders default template UI | Phase 3 (UI + tray) and Phase 4 (installer) pending | ejay-detera | Open |
+| 1 | Phase 1–3 complete (engine, PDF/OCR, Operate UI, system tray); live Windows soak + autostart + installer bundling pending | Phase 4 (Windows `msi`/`nsis` installer + autostart + dogfood soak) remaining | ejay-detera | Open |
 | 2 | `src-tauri/tauri.conf.json` has `targets: "all"` while v1 targets Windows | Narrow bundle targets to Windows installer (`msi`/`nsis`) in Phase 4 | ejay-detera | Open |
 | 3 | No remote GitHub origin connected yet | Push / PR CI workflows not active remotely until repo created | ejay-detera | Open |

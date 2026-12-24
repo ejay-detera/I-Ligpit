@@ -17,7 +17,9 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent, Wry};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppSnapshot {
@@ -25,6 +27,11 @@ pub struct AppSnapshot {
     pub subject_folders: Vec<String>,
     pub history: Vec<HistoryEntry>,
     pub pending_review_count: usize,
+}
+
+struct TrayControls {
+    pause_item: CheckMenuItem<Wry>,
+    dry_run_item: CheckMenuItem<Wry>,
 }
 
 struct CoreState {
@@ -35,6 +42,7 @@ struct CoreState {
     hash_index: HashIndex,
     history: HistoryStore,
     _watcher: Option<RecommendedWatcher>,
+    tray: Option<TrayControls>,
 }
 
 pub struct ManagedState(Mutex<CoreState>);
@@ -57,13 +65,66 @@ impl CoreState {
         self.hash_index.save(&self.hash_index_path)?;
         self.history.save(&self.history_path)
     }
+
+    fn sync_tray(&self) {
+        if let Some(tray) = &self.tray {
+            let _ = tray.pause_item.set_checked(self.config.paused);
+            let _ = tray.dry_run_item.set_checked(self.config.dry_run);
+        }
+    }
 }
 
-fn lock_state<'a>(state: &'a State<'_, ManagedState>) -> AppResult<std::sync::MutexGuard<'a, CoreState>> {
+fn lock_state<'a>(
+    state: &'a State<'_, ManagedState>,
+) -> AppResult<std::sync::MutexGuard<'a, CoreState>> {
     state
         .0
         .lock()
         .map_err(|_| AppError::StateLock("Internal state lock poisoned".to_string()))
+}
+
+fn run_scan(app: &AppHandle) -> AppResult<AppSnapshot> {
+    let managed = app.state::<ManagedState>();
+    let mut guard = managed
+        .0
+        .lock()
+        .map_err(|_| AppError::StateLock("Internal state lock poisoned".to_string()))?;
+    if guard.config.paused {
+        return guard.snapshot();
+    }
+    let watched = guard.config.watched_dirs.clone();
+    let mut new_entries = Vec::new();
+    for dir in watched {
+        for file in watcher::list_candidate_files(&dir)? {
+            let CoreState {
+                config,
+                hash_index,
+                history,
+                ..
+            } = &mut *guard;
+            match mover::process_file_with(&file, config, hash_index, history, || {
+                extractor::extract_text_for_file(&file)
+            }) {
+                Ok(Some(entry)) => new_entries.push(entry),
+                Ok(None) => {}
+                Err(err) => {
+                    let _ = app.emit("snapshelf://error", err);
+                }
+            }
+        }
+    }
+    if !new_entries.is_empty() {
+        guard.persist_runtime()?;
+        for entry in &new_entries {
+            let _ = app.emit("snapshelf://activity", entry);
+            if entry.status == ActionStatus::NeedsReview {
+                let _ = app.emit("snapshelf://needs-review", entry);
+            }
+        }
+    }
+    let snap = guard.snapshot()?;
+    let _ = app.emit("snapshelf://state-changed", &snap);
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -76,6 +137,7 @@ fn set_dry_run(enabled: bool, state: State<'_, ManagedState>) -> AppResult<AppSn
     let mut guard = lock_state(&state)?;
     guard.config.dry_run = enabled;
     guard.persist_config()?;
+    guard.sync_tray();
     guard.snapshot()
 }
 
@@ -84,6 +146,7 @@ fn set_paused(paused: bool, state: State<'_, ManagedState>) -> AppResult<AppSnap
     let mut guard = lock_state(&state)?;
     guard.config.paused = paused;
     guard.persist_config()?;
+    guard.sync_tray();
     guard.snapshot()
 }
 
@@ -153,42 +216,8 @@ fn assign_not_sure_file(
 }
 
 #[tauri::command]
-fn scan_now(app: AppHandle, state: State<'_, ManagedState>) -> AppResult<AppSnapshot> {
-    let mut guard = lock_state(&state)?;
-    if guard.config.paused {
-        return guard.snapshot();
-    }
-    let watched = guard.config.watched_dirs.clone();
-    let mut new_entries = Vec::new();
-    for dir in watched {
-        for file in watcher::list_candidate_files(&dir)? {
-            let CoreState {
-                config,
-                hash_index,
-                history,
-                ..
-            } = &mut *guard;
-            match mover::process_file_with(&file, config, hash_index, history, || {
-                extractor::extract_text_for_file(&file)
-            }) {
-                Ok(Some(entry)) => new_entries.push(entry),
-                Ok(None) => {}
-                Err(err) => {
-                    let _ = app.emit("snapshelf://error", err);
-                }
-            }
-        }
-    }
-    if !new_entries.is_empty() {
-        guard.persist_runtime()?;
-        for entry in &new_entries {
-            let _ = app.emit("snapshelf://activity", entry);
-            if entry.status == ActionStatus::NeedsReview {
-                let _ = app.emit("snapshelf://needs-review", entry);
-            }
-        }
-    }
-    guard.snapshot()
+fn scan_now(app: AppHandle) -> AppResult<AppSnapshot> {
+    run_scan(&app)
 }
 
 fn default_paths(app: &AppHandle) -> (Vec<PathBuf>, PathBuf, PathBuf) {
@@ -212,6 +241,100 @@ fn default_paths(app: &AppHandle) -> (Vec<PathBuf>, PathBuf, PathBuf) {
         .app_data_dir()
         .unwrap_or_else(|_| dest.join(".snapshelf"));
     (watched, dest, data_dir)
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn build_tray(app: &AppHandle, paused: bool, dry_run: bool) -> tauri::Result<TrayControls> {
+    let open_item = MenuItem::with_id(app, "open", "Open SnapShelf", true, None::<&str>)?;
+    let scan_item = MenuItem::with_id(app, "scan", "Scan now", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let pause_item = CheckMenuItem::with_id(app, "pause", "Pause sorting", true, paused, None::<&str>)?;
+    let dry_run_item =
+        CheckMenuItem::with_id(app, "dry_run", "Dry-run preview", true, dry_run, None::<&str>)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit SnapShelf", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &scan_item,
+            &sep1,
+            &pause_item,
+            &dry_run_item,
+            &sep2,
+            &quit_item,
+        ],
+    )?;
+
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("SnapShelf — On-device file sorter")
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        })
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_main_window(app),
+            "scan" => {
+                let handle = app.clone();
+                thread::spawn(move || {
+                    if let Err(err) = run_scan(&handle) {
+                        let _ = handle.emit("snapshelf://error", err);
+                    }
+                });
+            }
+            "pause" => {
+                let managed = app.state::<ManagedState>();
+                if let Ok(mut guard) = managed.0.lock() {
+                    guard.config.paused = !guard.config.paused;
+                    if let Err(err) = guard.persist_config() {
+                        let _ = app.emit("snapshelf://error", err);
+                    }
+                    guard.sync_tray();
+                    if let Ok(snap) = guard.snapshot() {
+                        let _ = app.emit("snapshelf://state-changed", &snap);
+                    }
+                }
+            }
+            "dry_run" => {
+                let managed = app.state::<ManagedState>();
+                if let Ok(mut guard) = managed.0.lock() {
+                    guard.config.dry_run = !guard.config.dry_run;
+                    if let Err(err) = guard.persist_config() {
+                        let _ = app.emit("snapshelf://error", err);
+                    }
+                    guard.sync_tray();
+                    if let Ok(snap) = guard.snapshot() {
+                        let _ = app.emit("snapshelf://state-changed", &snap);
+                    }
+                }
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    let _ = builder.build(app)?;
+    Ok(TrayControls {
+        pause_item,
+        dry_run_item,
+    })
 }
 
 fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
@@ -253,6 +376,9 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                     if entry.status == ActionStatus::NeedsReview {
                         let _ = app.emit("snapshelf://needs-review", &entry);
                     }
+                    if let Ok(snap) = guard.snapshot() {
+                        let _ = app.emit("snapshelf://state-changed", &snap);
+                    }
                 }
                 Ok(None) => {}
                 Err(err) => {
@@ -267,6 +393,12 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let _ = window.hide();
+                api.prevent_close();
+            }
+        })
         .setup(|app| {
             let handle = app.handle().clone();
             let (default_watched, default_dest, data_dir) = default_paths(&handle);
@@ -283,6 +415,7 @@ pub fn run() {
                 write_json_atomic(&config_path, &config)?;
             }
 
+            let tray = build_tray(&handle, config.paused, config.dry_run).ok();
             let (tx, rx) = mpsc::channel();
             let active_watcher = match watcher::start_watcher(&config.watched_dirs, tx) {
                 Ok(w) => Some(w),
@@ -300,6 +433,7 @@ pub fn run() {
                 hash_index,
                 history,
                 _watcher: active_watcher,
+                tray,
             })));
             spawn_file_processor(handle, rx);
             Ok(())
