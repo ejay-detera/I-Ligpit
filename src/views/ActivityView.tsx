@@ -615,11 +615,15 @@ export function ActivityView({
               type="button"
               className="bulk-btn"
               onClick={() => {
-                if (!bulkMoveOpen && !bulkTarget && subjectFolders[0]) {
-                  setBulkTarget(subjectFolders[0]);
-                }
                 setBulkError(null);
-                setBulkMoveOpen((open) => !open);
+                setBulkMoveOpen((open) => {
+                  const next = !open;
+                  if (next) {
+                    setBulkTarget("");
+                    requestAnimationFrame(() => bulkInputRef.current?.focus());
+                  }
+                  return next;
+                });
               }}
             >
               {bulkMoveOpen ? "Cancel move" : "Move to..."}

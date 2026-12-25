@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DropBatchSummary, HistoryEntry, MascotUiState } from "../types";
+import { resolveMascotClick } from "./mascotActions";
 import { SnappyCanvas3D } from "./SnappyCanvas3D";
 import { SnappyPose } from "./snappyModel";
 import { SnappySvgFallback } from "./SnappySvgFallback";
@@ -9,6 +10,7 @@ import { playSnappySound, unlockSnappySound } from "./snappySound";
 import "./mascot.css";
 
 const DRAG_THRESHOLD_PX = 6;
+const DOUBLE_CLICK_MS = 220;
 
 const DEFAULT_MASCOT_STATE: MascotUiState = {
   enabled: true,
@@ -102,6 +104,7 @@ export default function MascotApp() {
   );
 
   const reactionTimerRef = useRef<number | null>(null);
+  const clickTimerRef = useRef<number | null>(null);
   const dragStartRef = useRef<{ x: number; y: number; startedDrag: boolean } | null>(null);
   const soundEnabledRef = useRef(false);
   const mutedContextRef = useRef(false);
@@ -178,6 +181,10 @@ export default function MascotApp() {
       if (reactionTimerRef.current !== null) {
         window.clearTimeout(reactionTimerRef.current);
       }
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+      }
       for (const p of listeners) {
         void p.then((unlisten) => unlisten());
       }
@@ -232,6 +239,10 @@ export default function MascotApp() {
     const dy = e.clientY - start.y;
     if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
       start.startedDrag = true;
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+      }
       try {
         if (e.currentTarget.hasPointerCapture(e.pointerId)) {
           e.currentTarget.releasePointerCapture(e.pointerId);
@@ -263,19 +274,35 @@ export default function MascotApp() {
     }
     const start = dragStartRef.current;
     dragStartRef.current = null;
-    if (start && !start.startedDrag) {
+    if (!start) return;
+
+    const isDoubleClick = clickTimerRef.current !== null;
+    const action = resolveMascotClick(isSideTab, isDoubleClick, start.startedDrag);
+    if (!action) return;
+
+    if (isDoubleClick) {
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+      }
+      if (action === "undock_mascot") {
+        void invoke("undock_mascot").catch((err) => {
+          console.error("Failed to undock mascot:", err);
+        });
+      } else if (action === "open_main_window") {
+        void invoke("open_main_window", { view: null }).catch((err) => {
+          console.error("Failed to open main window:", err);
+        });
+      }
+      return;
+    }
+
+    clickTimerRef.current = window.setTimeout(() => {
+      clickTimerRef.current = null;
       void invoke("toggle_popover").catch((err) => {
         console.error("Failed to toggle popover:", err);
       });
-    }
-  };
-
-  const handleDoubleClick = () => {
-    if (isSideTab) {
-      void invoke("undock_mascot").catch((err) => {
-        console.error("Failed to undock mascot:", err);
-      });
-    }
+    }, DOUBLE_CLICK_MS);
   };
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -311,9 +338,12 @@ export default function MascotApp() {
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onDoubleClick={handleDoubleClick}
         onPointerCancel={() => {
           dragStartRef.current = null;
+          if (clickTimerRef.current !== null) {
+            window.clearTimeout(clickTimerRef.current);
+            clickTimerRef.current = null;
+          }
         }}
         onContextMenu={handleContextMenu}
         onKeyDown={handleKeyDown}
@@ -332,8 +362,8 @@ export default function MascotApp() {
   const label = dropHover
     ? "Drop files to sort with Iggy"
     : uiState.paused
-      ? "Iggy (sorting paused). Click to open helper."
-      : "Iggy. Click to open helper, drag & drop to toss, drag to left or right edge to peek, or drop up to 10 files.";
+      ? "Iggy (sorting paused). Click to open helper, double-click to open app."
+      : "Iggy. Click to open helper, double-click to open app, drag & drop to toss, drag to left or right edge to peek, or drop up to 10 files.";
 
   return (
     <div
@@ -346,6 +376,10 @@ export default function MascotApp() {
       onPointerUp={handlePointerUp}
       onPointerCancel={() => {
         dragStartRef.current = null;
+        if (clickTimerRef.current !== null) {
+          window.clearTimeout(clickTimerRef.current);
+          clickTimerRef.current = null;
+        }
       }}
       onMouseEnter={() => {
         void invoke("set_mascot_hover", { hovering: true }).catch((err) => {
