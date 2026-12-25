@@ -114,6 +114,18 @@ impl HashIndex {
             }
         }
     }
+
+    pub fn remove_under_dir(&mut self, dir: &Path) {
+        let dir_key = normalized_path_key(dir);
+        let prefix = format!("{dir_key}\\");
+        self.entries.retain(|_, paths| {
+            paths.retain(|p| {
+                let key = normalized_path_key(p);
+                key != dir_key && !key.starts_with(&prefix)
+            });
+            !paths.is_empty()
+        });
+    }
 }
 
 #[cfg(test)]

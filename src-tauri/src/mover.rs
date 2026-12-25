@@ -1135,7 +1135,13 @@ fn remove_empty_subdirs(dir: &Path) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+        let Ok(ftype) = entry.file_type() else {
+            continue;
+        };
+        if ftype.is_symlink() {
+            continue;
+        }
+        if ftype.is_dir() {
             remove_empty_subdirs(&path);
             let _ = fs::remove_dir(&path);
         }
@@ -1157,18 +1163,42 @@ pub fn inspect_subject_folder(name: &str, config: &AppConfig) -> AppResult<Subje
 pub fn delete_subject_folder_with<F>(
     name: &str,
     config: &AppConfig,
+    hash_index: &mut HashIndex,
+    history: &mut HistoryStore,
     recycle_fn: F,
 ) -> AppResult<PathBuf>
 where
     F: FnOnce(&Path) -> AppResult<()>,
 {
-    let (_clean, target) = validate_subject_folder_target(name, config)?;
+    let (clean, target) = validate_subject_folder_target(name, config)?;
     recycle_fn(&target)?;
+    hash_index.remove_under_dir(&target);
+    let target_key = normalized_path_key(&target);
+    let target_prefix = format!("{target_key}\\");
+    for entry in history.entries.iter_mut() {
+        if entry.undone || entry.status == ActionStatus::DryRun {
+            continue;
+        }
+        let dest_key = normalized_path_key(&entry.destination_path);
+        if dest_key == target_key || dest_key.starts_with(&target_prefix) {
+            if !entry.sha256.is_empty() {
+                hash_index.remove_if_path(&entry.sha256, &entry.destination_path);
+            }
+            entry.undone = true;
+            entry.status = ActionStatus::Undone;
+            entry.reason = format!("folder '{clean}' moved to Recycle Bin");
+        }
+    }
     Ok(target)
 }
 
-pub fn delete_subject_folder(name: &str, config: &AppConfig) -> AppResult<PathBuf> {
-    delete_subject_folder_with(name, config, send_to_recycle_bin)
+pub fn delete_subject_folder(
+    name: &str,
+    config: &AppConfig,
+    hash_index: &mut HashIndex,
+    history: &mut HistoryStore,
+) -> AppResult<PathBuf> {
+    delete_subject_folder_with(name, config, hash_index, history, send_to_recycle_bin)
 }
 
 pub fn restore_and_delete_subject_folder(
@@ -1754,17 +1784,58 @@ mod tests {
         assert_eq!(info.file_count, 2);
         assert_eq!(info.folder_count, 1);
 
-        let mut recycled = None;
-        let target = delete_subject_folder_with("Math", &cfg, |p| {
-            recycled = Some(p.to_path_buf());
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(recycled, Some(target));
-        assert!(delete_subject_folder_with("Not sure", &cfg, |_| Ok(())).is_err());
-
         let mut index = HashIndex::default();
         let mut history = HistoryStore::default();
+        let tracked_math = HistoryEntry {
+            id: "evt-math-1".into(),
+            timestamp_ms: 1,
+            file_name: "syllabus.pdf".into(),
+            source_path: downloads.join("syllabus.pdf"),
+            destination_path: math.join("syllabus.pdf"),
+            sha256: "hash-math".into(),
+            status: ActionStatus::Moved,
+            reason: "matched".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            suggested_folders: Vec::new(),
+        };
+        index.record("hash-math".into(), math.join("syllabus.pdf"));
+        history.push(tracked_math);
+
+        assert!(
+            delete_subject_folder_with("Math", &cfg, &mut index, &mut history, |_| {
+                Err(AppError::Io("mock failure".into()))
+            })
+            .is_err()
+        );
+        assert!(!history.entries[0].undone);
+        assert_eq!(
+            index.find_existing_original("hash-math", &downloads.join("other.pdf")),
+            Some(math.join("syllabus.pdf"))
+        );
+
+        let mut recycled = None;
+        let target =
+            delete_subject_folder_with("Math", &cfg, &mut index, &mut history, |p| {
+                recycled = Some(p.to_path_buf());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(recycled, Some(target));
+        assert!(history.entries[0].undone);
+        assert_eq!(history.entries[0].status, ActionStatus::Undone);
+        assert_eq!(
+            index.find_existing_original("hash-math", &downloads.join("other.pdf")),
+            None
+        );
+        assert!(
+            delete_subject_folder_with("Not sure", &cfg, &mut index, &mut history, |_| Ok(()))
+                .is_err()
+        );
+
         let res = restore_and_delete_subject_folder("Math", &downloads, &cfg, &mut index, &mut history)
             .unwrap();
         assert_eq!(res.moved, 2);
