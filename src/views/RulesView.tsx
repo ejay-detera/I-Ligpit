@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { IconAlert, IconClose, IconFolder, IconPlus } from "../components/Icons";
 import {
@@ -56,9 +56,18 @@ export function RulesView({
   const [folderError, setFolderError] = useState<string | null>(null);
   const [folderDeleteTarget, setFolderDeleteTarget] = useState<SubjectFolderInfo | null>(null);
   const [folderDeleteError, setFolderDeleteError] = useState<string | null>(null);
+  const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null);
+  const ruleFormRef = useRef<HTMLFormElement | null>(null);
+  const ruleNameInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setRuleError(null);
+  }, [ruleFormOpen, draft.id]);
+
+  useEffect(() => {
+    if (!ruleFormOpen) return;
+    ruleFormRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    ruleNameInputRef.current?.focus();
   }, [ruleFormOpen, draft.id]);
 
   useEffect(() => {
@@ -230,10 +239,11 @@ export function RulesView({
       </section>
 
       {ruleFormOpen && (
-        <form className="panel form-grid" onSubmit={(e) => void handleSaveRule(e)}>
+        <form ref={ruleFormRef} className="panel form-grid" onSubmit={(e) => void handleSaveRule(e)}>
           <div className="field">
             <label htmlFor="rule-name">Rule name</label>
             <input
+              ref={ruleNameInputRef}
               id="rule-name"
               className="input"
               placeholder="e.g. IT-301"
@@ -349,18 +359,43 @@ export function RulesView({
                   >
                     Edit
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger"
-                    disabled={busyId === rule.id}
-                    onClick={() =>
-                      void onRunCommand(rule.id, () =>
-                        invoke<AppSnapshot>("delete_rule", { ruleId: rule.id }),
-                      )
-                    }
-                  >
-                    Delete
-                  </button>
+                  {confirmDeleteRuleId === rule.id ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger-solid"
+                        disabled={busyId === rule.id}
+                        onClick={() =>
+                          void onRunCommand(rule.id, async () => {
+                            const snap = await invoke<AppSnapshot>("delete_rule", {
+                              ruleId: rule.id,
+                            });
+                            setConfirmDeleteRuleId(null);
+                            return snap;
+                          })
+                        }
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busyId === rule.id}
+                        onClick={() => setConfirmDeleteRuleId(null)}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      disabled={busyId === rule.id}
+                      onClick={() => setConfirmDeleteRuleId(rule.id)}
+                    >
+                      Delete
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

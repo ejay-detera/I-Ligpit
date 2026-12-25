@@ -442,7 +442,7 @@ impl AppConfig {
     pub fn learn_keyword_for_folder(&mut self, folder: &str, raw_keyword: &str) -> AppResult<bool> {
         let clean_folder = validate_folder_name(folder)?;
         let kw = raw_keyword.trim().to_lowercase();
-        if kw.len() < 2 {
+        if kw.chars().count() < 2 {
             return Ok(false);
         }
         if let Some(rule) = self
@@ -457,9 +457,17 @@ impl AppConfig {
             rule.enabled = true;
             return Ok(true);
         }
+        let mut rule_name = clean_folder.clone();
+        if self
+            .rules
+            .iter()
+            .any(|r| r.name.eq_ignore_ascii_case(&rule_name))
+        {
+            rule_name = format!("{clean_folder} (folder)");
+        }
         let new_rule = SubjectRule {
             id: format!("rule-learned-{}-{}", now_unix_ms(), self.rules.len() + 1),
-            name: clean_folder.clone(),
+            name: rule_name,
             folder: clean_folder,
             keywords: vec![kw],
             extensions: Vec::new(),
@@ -626,6 +634,14 @@ pub fn validate_rule(rule: &SubjectRule) -> AppResult<()> {
         ));
     }
     validate_folder_name(&rule.folder)?;
+    for kw in &rule.keywords {
+        let trimmed = kw.trim();
+        if !trimmed.is_empty() && trimmed.chars().count() < 2 {
+            return Err(AppError::InvalidRule(
+                "Keywords must be at least 2 characters long".to_string(),
+            ));
+        }
+    }
     let has_keyword = rule.keywords.iter().any(|k| !k.trim().is_empty());
     let has_ext = rule.extensions.iter().any(|e| !e.trim().is_empty());
     if !has_keyword && !has_ext {
@@ -812,6 +828,16 @@ mod tests {
             enabled: true,
         });
         assert!(matches!(err, Err(AppError::InvalidRule(_))));
+
+        let short_kw = cfg.add_rule(SubjectRule {
+            id: "r2".into(),
+            name: "TooShort".into(),
+            folder: "TooShort".into(),
+            keywords: vec!["a".into()],
+            extensions: vec![],
+            enabled: true,
+        });
+        assert!(matches!(short_kw, Err(AppError::InvalidRule(_))));
     }
 
     #[test]

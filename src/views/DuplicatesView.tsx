@@ -152,10 +152,10 @@ export function DuplicatesView({
             {dupSlice.items.map((entry) => {
               const keepName = entry.duplicate_of
                 ? baseName(entry.duplicate_of)
-                : entry.file_name;
+                : "Original not recorded";
               const keepPath = entry.duplicate_of
                 ? extractFolderLabel(entry.duplicate_of, destRoot)
-                : "Existing library file";
+                : "Added outside I-Ligpit";
               const copyPath = extractFolderLabel(entry.destination_path, destRoot);
               const moveOpen = dupMoveOpenId === entry.id;
               const rawDupChoice = dupChoice[entry.id] ?? subjectFolders[0] ?? "";

@@ -11,6 +11,7 @@ import {
 import {
   CreateFolderModalState,
   formatFolderSuggestionName,
+  inferTopicSuggestion,
   isValidFolderSuggestion,
   paginate,
   PaginationBar,
@@ -35,30 +36,6 @@ interface FolderSuggestion {
 
 function normalizeFolderKey(raw: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9]+/g, "");
-}
-
-function inferTopicSuggestion(entries: HistoryEntry[]): string | null {
-  const counts = new Map<string, number>();
-  const bump = (topic: string) => counts.set(topic, (counts.get(topic) ?? 0) + 1);
-  for (const entry of entries) {
-    const lower = entry.file_name.toLowerCase();
-    const dot = lower.lastIndexOf(".");
-    const ext = dot > 0 ? lower.slice(dot + 1) : "";
-    if (/(receipt|invoice|bill|soa|gcash|maya)/.test(lower)) bump("Receipts");
-    else if (/(certificate|diploma|\bcert\b)/.test(lower)) bump("Certificates");
-    else if (/(resume|\bcv\b)/.test(lower)) bump("Resumes");
-    else if (ext === "ppt" || ext === "pptx") bump("Slides");
-    else if (ext === "xls" || ext === "xlsx" || ext === "csv") bump("Spreadsheets");
-  }
-  let best: string | null = null;
-  let bestCount = 0;
-  for (const [topic, count] of counts.entries()) {
-    if (count > bestCount) {
-      best = topic;
-      bestCount = count;
-    }
-  }
-  return best;
 }
 
 function buildReviewGroups(entries: HistoryEntry[]): ReviewGroup[] {
