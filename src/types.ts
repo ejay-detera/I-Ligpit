@@ -99,6 +99,7 @@ export interface ScanProgress {
   paused: boolean;
   auto_continue: boolean;
   current_file: string | null;
+  source_label?: string | null;
   moved: number;
   needs_review: number;
   duplicate: number;
@@ -131,6 +132,26 @@ export interface AppSnapshot {
   shortcut_label: string;
   shortcut_status: string | null;
   autostart_enabled: boolean;
+  default_download_dir?: string | null;
+}
+
+export interface SubjectFolderInfo {
+  name: string;
+  file_count: number;
+  folder_count: number;
+}
+
+export interface ReverseAllInfo {
+  file_count: number;
+  folder_count: number;
+  downloads_dir: string;
+}
+
+export interface RestoreCommandResult {
+  snapshot: AppSnapshot;
+  moved: number;
+  errors: string[];
+  removed_folder: boolean;
 }
 
 export interface BatchAssignItem {

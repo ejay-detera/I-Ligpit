@@ -588,6 +588,94 @@ input[type="checkbox"]:disabled {
   color: var(--accent);
 }
 
+.btn-rule-off {
+  background: var(--bg-inset);
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+
+.btn-warn {
+  background: var(--status-review-bg);
+  border-color: var(--status-review-border);
+  color: var(--status-review);
+}
+
+.btn-warn:hover:not(:disabled) {
+  background: var(--status-review);
+  border-color: var(--status-review);
+  color: var(--bulk-ink);
+}
+
+.rule-row-off {
+  background: var(--bg-inset);
+}
+
+.rule-row-off:hover {
+  background: var(--bg-subtle);
+}
+
+.rule-row-off .row-main {
+  opacity: 0.48;
+}
+
+.rule-row-off .row-filename {
+  color: var(--text-muted);
+}
+
+.folder-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 2px;
+  margin-left: 2px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.folder-delete-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.folder-delete-btn:hover:not(:disabled) {
+  color: var(--status-error);
+  background: var(--status-error-bg);
+}
+
+.settings-sound-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.settings-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 0;
+}
+
+.settings-reverse-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.modal-warn-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--status-review-bg);
+  border: 1px solid var(--status-review-border);
+  color: var(--status-review);
+  font-size: 0.84rem;
+}
+
 .stats-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1705,8 +1793,39 @@ input[type="checkbox"]:disabled {
 .header-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.scan-source-select {
+  max-width: 190px;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  font-size: 0.8125rem;
+  font-weight: 550;
+}
+
+.settings-path-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.settings-path-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.default-tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent);
 }
 
 .modal-backdrop {

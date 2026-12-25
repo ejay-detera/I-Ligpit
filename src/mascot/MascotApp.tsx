@@ -6,7 +6,7 @@ import { DropBatchSummary, HistoryEntry, MascotUiState } from "../types";
 import { SnappyCanvas3D } from "./SnappyCanvas3D";
 import { SnappyPose } from "./snappyModel";
 import { SnappySvgFallback } from "./SnappySvgFallback";
-import { playSnappySound } from "./snappySound";
+import { playSnappySound, unlockSnappySound } from "./snappySound";
 import "./mascot.css";
 
 const DRAG_THRESHOLD_PX = 6;
@@ -211,6 +211,7 @@ export default function MascotApp() {
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
+    unlockSnappySound();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -274,6 +275,7 @@ export default function MascotApp() {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    unlockSnappySound();
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       void invoke("toggle_popover").catch(() => {});
