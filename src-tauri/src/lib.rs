@@ -14,7 +14,9 @@ use config::{
     normalized_path_key, now_unix_ms, read_json_or_recover, write_json_atomic, AppConfig,
     DiskFileItem, MascotMode, MascotPosition, PeekEdge, SubjectRule,
 };
-use duplicates::{sha256_file_bounded, HashIndex, MAX_HASH_BYTES};
+use duplicates::{
+    sha256_file_bounded, sha256_file_bounded_cancellable, HashIndex, HashOutcome, MAX_HASH_BYTES,
+};
 use error::{AppError, AppResult};
 use history::{ActionStatus, HistoryEntry, HistoryStore};
 use mascot::{
@@ -196,6 +198,7 @@ pub struct AppSnapshot {
     pub autostart_enabled: bool,
     pub default_download_dir: Option<String>,
     pub startup_warning: Option<String>,
+    pub missing_watched_dirs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -305,6 +308,7 @@ struct CoreState {
     history: HistoryStore,
     _watcher: Option<RecommendedWatcher>,
     watcher_tx: mpsc::Sender<PathBuf>,
+    missing_watched_dirs: Vec<PathBuf>,
     tray: Option<TrayControls>,
     shortcut_status: Option<String>,
     mascot_rt: MascotRuntime,
@@ -335,6 +339,19 @@ impl CoreState {
             .download_dir()
             .ok()
             .map(|p| mover::clean_path(p).to_string_lossy().into_owned());
+        let missing_watched_dirs: Vec<String> = self
+            .config
+            .watched_dirs
+            .iter()
+            .filter(|dir| {
+                !dir.is_dir()
+                    || self
+                        .missing_watched_dirs
+                        .iter()
+                        .any(|m| normalized_path_key(m) == normalized_path_key(dir))
+            })
+            .map(|p| mover::clean_path(p.clone()).to_string_lossy().into_owned())
+            .collect();
         Ok(AppSnapshot {
             snapshot_seq: NEXT_SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed),
             config: self.config.clone(),
@@ -346,17 +363,28 @@ impl CoreState {
             autostart_enabled,
             default_download_dir,
             startup_warning: self.startup_warning.clone(),
+            missing_watched_dirs,
         })
     }
 
     fn reload_watcher(&mut self) -> Option<AppError> {
         self._watcher = None;
         match watcher::start_watcher(&self.config.watched_dirs, self.watcher_tx.clone()) {
-            Ok(w) => {
+            Ok((w, missing)) => {
                 self._watcher = Some(w);
+                self.missing_watched_dirs = missing;
                 None
             }
-            Err(err) => Some(err),
+            Err(err) => {
+                self.missing_watched_dirs = self
+                    .config
+                    .watched_dirs
+                    .iter()
+                    .filter(|d| !d.is_dir())
+                    .cloned()
+                    .collect();
+                Some(err)
+            }
         }
     }
 
@@ -686,6 +714,16 @@ fn resolve_scan_target_dirs(
     }
 }
 
+fn dir_is_still_watched(file: &std::path::Path, current_watched_dirs: &[PathBuf]) -> bool {
+    let Some(parent) = file.parent() else {
+        return false;
+    };
+    let parent_key = normalized_path_key(parent);
+    current_watched_dirs
+        .iter()
+        .any(|dir| normalized_path_key(dir) == parent_key)
+}
+
 fn start_background_scan(
     app: &AppHandle,
     kind: &str,
@@ -770,7 +808,7 @@ fn start_background_scan(
             batch_number += 1;
             progress.batch_number = batch_number;
 
-            let (not_sure_dir, rules, dry_run, dry_seen, not_sure_seen) = {
+            let (not_sure_dir, dry_run, dry_seen, not_sure_seen, current_watched_dirs) = {
                 let managed = app_handle.state::<ManagedState>();
                 let Ok(guard) = managed.0.lock() else {
                     scan_in_flight.store(false, Ordering::SeqCst);
@@ -779,10 +817,10 @@ fn start_background_scan(
                 };
                 (
                     guard.config.not_sure_dir(),
-                    guard.config.rules.clone(),
                     guard.config.dry_run,
                     guard.dry_run_seen.clone(),
                     guard.not_sure_seen.clone(),
+                    guard.config.watched_dirs.clone(),
                 )
             };
 
@@ -797,6 +835,13 @@ fn start_background_scan(
                 }
             } else {
                 for dir in &resolved_dirs {
+                    let dir_key = normalized_path_key(dir);
+                    if !current_watched_dirs
+                        .iter()
+                        .any(|w| normalized_path_key(w) == dir_key)
+                    {
+                        continue;
+                    }
                     match watcher::list_candidate_files(dir) {
                         Ok(files) => all_files.extend(files),
                         Err(err) => {
@@ -890,6 +935,21 @@ fn start_background_scan(
                     continue;
                 };
 
+                let (rules, live_watched_dirs) = {
+                    let managed = app_handle.state::<ManagedState>();
+                    let Ok(guard) = managed.0.lock() else {
+                        scan_in_flight.store(false, Ordering::SeqCst);
+                        let _ = app_handle.emit("iligpit://mascot-scanning", false);
+                        return;
+                    };
+                    (guard.config.rules.clone(), guard.config.watched_dirs.clone())
+                };
+
+                if kind_owned != "not_sure" && !dir_is_still_watched(&file, &live_watched_dirs) {
+                    progress.current = idx + 1;
+                    continue;
+                }
+
                 if !file.is_file() || watcher::should_ignore_file(&file) {
                     if kind_owned == "not_sure" {
                         let managed = app_handle.state::<ManagedState>();
@@ -903,8 +963,13 @@ fn start_background_scan(
                     continue;
                 }
 
-                let hash_opt = match sha256_file_bounded(&file, MAX_HASH_BYTES) {
-                    Ok(h) => h,
+                let hash_opt = match sha256_file_bounded_cancellable(&file, MAX_HASH_BYTES, &scan_cancel) {
+                    Ok(HashOutcome::Ready(h)) => h,
+                    Ok(HashOutcome::Cancelled) => {
+                        progress.cancelled = true;
+                        progress.remaining = remaining_after_batch + batch_total.saturating_sub(idx);
+                        break;
+                    }
                     Err(err) => {
                         let _ = app_handle.emit("iligpit://error", err);
                         if kind_owned == "not_sure" {
@@ -2637,7 +2702,18 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                 }
             };
             let needs_content = classifier::needs_content_extraction(&path, &rules);
-            let extracted = if needs_content {
+            let is_known_dup = if let Some(ref h) = hash_opt {
+                let managed = app.state::<ManagedState>();
+                managed
+                    .0
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.hash_index.find_existing_original(h, &path))
+                    .is_some()
+            } else {
+                false
+            };
+            let extracted = if needs_content && !is_known_dup {
                 extractor::extract_text_for_file(&path)
             } else {
                 None
@@ -3275,13 +3351,20 @@ pub fn run() {
             )
             .ok();
             let (tx, rx) = mpsc::channel();
-            let active_watcher = match watcher::start_watcher(&config.watched_dirs, tx.clone()) {
-                Ok(w) => Some(w),
-                Err(err) => {
-                    let _ = handle.emit("iligpit://error", err);
-                    None
-                }
-            };
+            let (active_watcher, missing_watched_dirs) =
+                match watcher::start_watcher(&config.watched_dirs, tx.clone()) {
+                    Ok((w, missing)) => (Some(w), missing),
+                    Err(err) => {
+                        let missing = config
+                            .watched_dirs
+                            .iter()
+                            .filter(|d| !d.is_dir())
+                            .cloned()
+                            .collect();
+                        let _ = handle.emit("iligpit://error", err);
+                        (None, missing)
+                    }
+                };
 
             let shortcut_status = if config.shortcut_enabled {
                 match handle.global_shortcut().register(default_global_shortcut()) {
@@ -3308,6 +3391,7 @@ pub fn run() {
                 history,
                 _watcher: active_watcher,
                 watcher_tx: tx,
+                missing_watched_dirs,
                 tray,
                 shortcut_status,
                 mascot_rt: MascotRuntime {
@@ -3665,6 +3749,19 @@ mod tests {
         assert!(matches!(
             require_main_label("popover"),
             Err(AppError::PathEscape(_))
+        ));
+    }
+
+    #[test]
+    fn dir_is_still_watched_rejects_removed_directories() {
+        let watched = vec![PathBuf::from(r"C:\Users\demo\Downloads")];
+        assert!(dir_is_still_watched(
+            std::path::Path::new(r"C:\Users\demo\Downloads\notes.pdf"),
+            &watched
+        ));
+        assert!(!dir_is_still_watched(
+            std::path::Path::new(r"C:\Users\demo\Desktop\notes.pdf"),
+            &watched
         ));
     }
 }

@@ -136,6 +136,7 @@ export interface AppSnapshot {
   autostart_enabled: boolean;
   default_download_dir?: string | null;
   startup_warning?: string | null;
+  missing_watched_dirs?: string[];
 }
 
 export interface SubjectFolderInfo {

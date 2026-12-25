@@ -463,11 +463,12 @@ export default function App() {
   const isPagedView = view === "activity" || view === "review" || view === "duplicates";
 
   const watchedCount = snapshot?.config.watched_dirs.length ?? 0;
+  const missingWatchedCount = snapshot?.missing_watched_dirs?.length ?? 0;
   const statusDotClass = !snapshot
     ? "dot-idle"
     : snapshot.config.paused
       ? "dot-paused"
-      : snapshot.config.dry_run
+      : missingWatchedCount > 0 || snapshot.config.dry_run
         ? "dot-dry"
         : "dot-live";
   const statusTitle = !snapshot
@@ -579,6 +580,16 @@ export default function App() {
             <span className="sidebar-status-sub">
               {watchedCount} folder{watchedCount === 1 ? "" : "s"} · on-device only
             </span>
+            {missingWatchedCount > 0 && (
+              <button
+                type="button"
+                className="sidebar-status-warn"
+                onClick={() => setView("settings")}
+                title="Click to check missing watched folders in Settings"
+              >
+                {missingWatchedCount} watched folder{missingWatchedCount === 1 ? "" : "s"} missing
+              </button>
+            )}
           </div>
           <button
             type="button"

@@ -231,6 +231,13 @@ export function SettingsView({
           <span className="field-hint">
             Live watching monitors all folders below. Downloads is the default scan source — change it here or in the top bar.
           </span>
+          {(snapshot.missing_watched_dirs?.length ?? 0) > 0 && (
+            <p className="inline-error" role="alert">
+              {(snapshot.missing_watched_dirs?.length ?? 0) === 1
+                ? "1 watched folder is missing on disk and is not being monitored. Change or remove it below."
+                : `${snapshot.missing_watched_dirs?.length ?? 0} watched folders are missing on disk and are not being monitored. Change or remove them below.`}
+            </p>
+          )}
           {snapshot.config.watched_dirs.length === 0 ? (
             <span className="field-hint">
               No folders set. Add a folder or reset to Downloads (default).
@@ -239,11 +246,15 @@ export function SettingsView({
             <div className="settings-path-list">
               {snapshot.config.watched_dirs.map((dir) => {
                 const isDef = sameWinPath(dir, defaultDownloadDir);
+                const isMissing = (snapshot.missing_watched_dirs ?? []).some((m) =>
+                  sameWinPath(dir, m),
+                );
                 return (
                   <div key={dir} className="settings-path-item">
                     <div className="settings-path-meta">
                       <span className="mono-path">{dir}</span>
                       {isDef && <span className="default-tag">Default</span>}
+                      {isMissing && <span className="missing-tag">Folder missing on disk</span>}
                     </div>
                     <div className="settings-path-actions">
                       <button

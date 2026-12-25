@@ -348,6 +348,24 @@ input[type="checkbox"]:disabled {
   color: var(--text-secondary);
 }
 
+.sidebar-status-warn {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--status-review);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-status-warn:hover {
+  text-decoration: underline;
+}
+
 .sidebar-pause-btn {
   display: inline-flex;
   align-items: center;
@@ -1918,6 +1936,12 @@ input[type="checkbox"]:disabled {
   font-size: 0.72rem;
   font-weight: 600;
   color: var(--accent);
+}
+
+.missing-tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--status-error);
 }
 
 .modal-backdrop {

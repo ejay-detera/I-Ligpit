@@ -194,16 +194,22 @@ pub fn list_candidate_files(dir: &Path) -> AppResult<Vec<PathBuf>> {
     Ok(files)
 }
 
-pub fn start_watcher(dirs: &[PathBuf], ready_tx: Sender<PathBuf>) -> AppResult<RecommendedWatcher> {
+pub fn start_watcher(
+    dirs: &[PathBuf],
+    ready_tx: Sender<PathBuf>,
+) -> AppResult<(RecommendedWatcher, Vec<PathBuf>)> {
     let (raw_tx, raw_rx) = mpsc::channel();
     let mut watcher = notify::recommended_watcher(raw_tx)
         .map_err(|e| AppError::Watcher(format!("Failed to initialize watcher: {e}")))?;
 
+    let mut missing_dirs = Vec::new();
     for dir in dirs {
         if dir.is_dir() {
             watcher
                 .watch(dir, RecursiveMode::NonRecursive)
                 .map_err(|e| AppError::Watcher(format!("Failed to watch {}: {e}", dir.display())))?;
+        } else {
+            missing_dirs.push(dir.clone());
         }
     }
 
@@ -244,7 +250,7 @@ pub fn start_watcher(dirs: &[PathBuf], ready_tx: Sender<PathBuf>) -> AppResult<R
         }
     });
 
-    Ok(watcher)
+    Ok((watcher, missing_dirs))
 }
 
 #[cfg(test)]
@@ -286,6 +292,19 @@ mod tests {
         assert!(set.try_acquire(p_alt).is_none());
         drop(guard);
         assert!(set.try_acquire(p_alt).is_some());
+    }
+
+    #[test]
+    fn start_watcher_reports_missing_directories() {
+        let tmp = tempdir().unwrap();
+        let existing = tmp.path().join("present");
+        let missing = tmp.path().join("absent");
+        fs::create_dir_all(&existing).unwrap();
+
+        let (tx, _rx) = mpsc::channel();
+        let (_watcher, missing_reported) =
+            start_watcher(&[existing, missing.clone()], tx).expect("watcher should start");
+        assert_eq!(missing_reported, vec![missing]);
     }
 
     #[test]
