@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DropBatchSummary, HistoryEntry, MascotUiState } from "../types";
 import { SnappyCanvas3D } from "./SnappyCanvas3D";
 import { SnappyPose } from "./snappyModel";
@@ -134,7 +133,9 @@ export default function MascotApp() {
   useEffect(() => {
     void invoke<MascotUiState>("get_mascot_state")
       .then((s) => setUiState(s))
-      .catch(() => {});
+      .catch((err) => {
+        console.error("Failed to fetch initial mascot state:", err);
+      });
 
     const listeners: Promise<() => void>[] = [
       listen<MascotUiState>("iligpit://mascot-state", (e) => {
@@ -238,10 +239,14 @@ export default function MascotApp() {
       } catch {
         void 0;
       }
-      void invoke("begin_mascot_drag").catch(() => {});
-      void getCurrentWindow()
-        .startDragging()
-        .catch(() => {
+      void invoke<boolean>("start_mascot_drag")
+        .then((started) => {
+          if (!started) {
+            dragStartRef.current = null;
+          }
+        })
+        .catch((err) => {
+          console.error("Failed to start mascot drag:", err);
           dragStartRef.current = null;
         });
     }
@@ -259,26 +264,34 @@ export default function MascotApp() {
     const start = dragStartRef.current;
     dragStartRef.current = null;
     if (start && !start.startedDrag) {
-      void invoke("toggle_popover").catch(() => {});
+      void invoke("toggle_popover").catch((err) => {
+        console.error("Failed to toggle popover:", err);
+      });
     }
   };
 
   const handleDoubleClick = () => {
     if (isSideTab) {
-      void invoke("undock_mascot").catch(() => {});
+      void invoke("undock_mascot").catch((err) => {
+        console.error("Failed to undock mascot:", err);
+      });
     }
   };
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
-    void invoke("open_mascot_menu").catch(() => {});
+    void invoke("open_mascot_menu").catch((err) => {
+      console.error("Failed to open mascot menu:", err);
+    });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     unlockSnappySound();
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      void invoke("toggle_popover").catch(() => {});
+      void invoke("toggle_popover").catch((err) => {
+        console.error("Failed to toggle popover:", err);
+      });
     }
   };
 
@@ -335,10 +348,14 @@ export default function MascotApp() {
         dragStartRef.current = null;
       }}
       onMouseEnter={() => {
-        void invoke("set_mascot_hover", { hovering: true }).catch(() => {});
+        void invoke("set_mascot_hover", { hovering: true }).catch((err) => {
+          console.error("Failed to set mascot hover:", err);
+        });
       }}
       onMouseLeave={() => {
-        void invoke("set_mascot_hover", { hovering: false }).catch(() => {});
+        void invoke("set_mascot_hover", { hovering: false }).catch((err) => {
+          console.error("Failed to clear mascot hover:", err);
+        });
       }}
       onContextMenu={handleContextMenu}
       onKeyDown={handleKeyDown}

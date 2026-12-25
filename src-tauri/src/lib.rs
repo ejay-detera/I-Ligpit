@@ -408,12 +408,17 @@ fn broadcast_state(app: &AppHandle, snap: &AppSnapshot, mascot_ui: &MascotUiStat
 
 fn apply_mascot_position(app: &AppHandle, x: i32, y: i32) {
     if let Some(window) = app.get_webview_window("mascot") {
-        let managed = app.state::<ManagedState>();
-        if let Ok(mut guard) = managed.0.lock() {
-            guard.mascot_rt.expected_pos = Some((x, y));
-            guard.mascot_rt.ignore_move_until_ms = now_unix_ms() + 180;
-            guard.mascot_rt.pos_x = x;
-            guard.mascot_rt.pos_y = y;
+        {
+            let managed = app.state::<ManagedState>();
+            if let Ok(mut guard) = managed.0.lock() {
+                if guard.mascot_rt.dragging {
+                    return;
+                }
+                guard.mascot_rt.expected_pos = Some((x, y));
+                guard.mascot_rt.ignore_move_until_ms = now_unix_ms() + 180;
+                guard.mascot_rt.pos_x = x;
+                guard.mascot_rt.pos_y = y;
+            }
         }
         let _ = window.set_position(LogicalPosition::new(x as f64, y as f64));
     }
@@ -1492,14 +1497,35 @@ fn begin_drag_state(rt: &mut MascotRuntime, now_ms: u64) {
 }
 
 #[tauri::command]
-fn begin_mascot_drag(app: AppHandle, state: State<'_, ManagedState>) -> AppResult<()> {
+fn start_mascot_drag(app: AppHandle, state: State<'_, ManagedState>) -> AppResult<bool> {
+    if !mascot::is_left_mouse_down() {
+        return Ok(false);
+    }
+    let Some(window) = app.get_webview_window("mascot") else {
+        return Err(AppError::Io("Mascot window is unavailable".to_string()));
+    };
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        mascot::clear_stuck_drag_flag(hwnd);
+    }
     let mui = {
         let mut guard = lock_state(&state)?;
         begin_drag_state(&mut guard.mascot_rt, now_unix_ms());
         guard.mascot_ui_state()
     };
     let _ = app.emit("iligpit://mascot-state", &mui);
-    Ok(())
+    if let Err(err) = window.start_dragging() {
+        let rollback_ui = {
+            let mut guard = lock_state(&state)?;
+            guard.mascot_rt.dragging = false;
+            guard.mascot_rt.pet_state = PetState::Idle;
+            guard.mascot_rt.drag_samples.clear();
+            guard.mascot_ui_state()
+        };
+        let _ = app.emit("iligpit://mascot-state", &rollback_ui);
+        return Err(AppError::Io(format!("Unable to drag Iggy: {err}")));
+    }
+    Ok(true)
 }
 
 #[tauri::command]
@@ -2529,6 +2555,12 @@ fn spawn_mascot_supervisor(app: AppHandle) {
                 }
             };
             if let Some(needs_resize) = drag_release {
+                #[cfg(windows)]
+                if let Some(win) = app.get_webview_window("mascot")
+                    && let Ok(hwnd) = win.hwnd()
+                {
+                    mascot::post_exit_size_move(hwnd);
+                }
                 if needs_resize {
                     sync_mascot_visibility_and_pos(&app);
                 } else {
@@ -2872,31 +2904,49 @@ pub fn run() {
                     let lx = (pos.x as f64 / scale).round() as i32;
                     let ly = (pos.y as f64 / scale).round() as i32;
                     let now = now_unix_ms();
+                    let mouse_down = mascot::is_left_mouse_down();
                     let emit_drag = {
                         let managed = app.state::<ManagedState>();
                         if let Ok(mut guard) = managed.0.lock() {
-                            if is_programmatic_move_echo(
+                            let is_echo = is_programmatic_move_echo(
                                 lx,
                                 ly,
                                 guard.mascot_rt.expected_pos,
                                 now,
                                 guard.mascot_rt.ignore_move_until_ms,
-                            ) {
+                            );
+                            if is_echo {
                                 None
                             } else {
-                                let was_dragging = guard.mascot_rt.dragging;
+                                if now
+                                    > guard
+                                        .mascot_rt
+                                        .ignore_move_until_ms
+                                        .saturating_add(mascot::ECHO_POS_GRACE_MS)
+                                {
+                                    guard.mascot_rt.expected_pos = None;
+                                }
                                 guard.mascot_rt.pos_x = lx;
                                 guard.mascot_rt.pos_y = ly;
-                                guard.mascot_rt.last_user_move_ms = now;
-                                guard.mascot_rt.dragging = true;
-                                guard.mascot_rt.is_walking = false;
-                                guard.mascot_rt.pet_state = PetState::Dragged;
-                                guard.mascot_rt.drag_samples.push((now, lx, ly));
-                                if guard.mascot_rt.drag_samples.len() > 6 {
-                                    guard.mascot_rt.drag_samples.remove(0);
-                                }
-                                if !was_dragging {
-                                    Some(guard.mascot_ui_state())
+                                if mascot::should_track_user_drag_move(
+                                    false,
+                                    guard.mascot_rt.dragging,
+                                    mouse_down,
+                                ) {
+                                    let was_dragging = guard.mascot_rt.dragging;
+                                    guard.mascot_rt.last_user_move_ms = now;
+                                    guard.mascot_rt.dragging = true;
+                                    guard.mascot_rt.is_walking = false;
+                                    guard.mascot_rt.pet_state = PetState::Dragged;
+                                    guard.mascot_rt.drag_samples.push((now, lx, ly));
+                                    if guard.mascot_rt.drag_samples.len() > 6 {
+                                        guard.mascot_rt.drag_samples.remove(0);
+                                    }
+                                    if !was_dragging {
+                                        Some(guard.mascot_ui_state())
+                                    } else {
+                                        None
+                                    }
                                 } else {
                                     None
                                 }
@@ -3011,7 +3061,7 @@ pub fn run() {
             set_dry_run,
             set_paused,
             set_mascot_settings,
-            begin_mascot_drag,
+            start_mascot_drag,
             set_mascot_hover,
             undock_mascot,
             toggle_popover,
