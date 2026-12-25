@@ -1,7 +1,10 @@
 use crate::classifier::{
     classify_file_with_folders, needs_content_extraction, ClassifyOutcome,
 };
-use crate::config::{now_unix_ms, validate_folder_name, AppConfig, DUPLICATES_DIR, NOT_SURE_DIR};
+use crate::config::{
+    now_unix_ms, validate_folder_name, AppConfig, DUPLICATES_DIR, NOT_SURE_DIR,
+};
+pub use crate::config::{clean_path, normalized_path_key};
 use crate::duplicates::{sha256_file_bounded, HashIndex, MAX_HASH_BYTES};
 use crate::error::{AppError, AppResult};
 use crate::history::{ActionStatus, HistoryEntry, HistoryStore};
@@ -175,19 +178,6 @@ where
     results.into_iter().flatten().collect()
 }
 
-pub fn clean_path(path: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(s) = path.to_str()
-            && let Some(stripped) = s.strip_prefix(r"\\?\")
-            && !stripped.starts_with("UNC\\")
-        {
-            return PathBuf::from(stripped);
-        }
-    }
-    path
-}
-
 pub fn ensure_within_root(root: &Path, candidate: &Path) -> AppResult<PathBuf> {
     let root_canon =
         fs::canonicalize(root).map_err(|e| AppError::io("canonicalize allowed root", e))?;
@@ -252,6 +242,69 @@ pub fn collision_safe_path(dest: &Path) -> PathBuf {
     }
 }
 
+fn cross_device_move_with<F>(src: &Path, dest: &Path, mut remove_src: F) -> AppResult<()>
+where
+    F: FnMut(&Path) -> std::io::Result<()>,
+{
+    let copy_result = {
+        let mut src_file = fs::File::open(src)
+            .map_err(|e| AppError::io("open source before cross-volume copy", e))?;
+        let src_len = src_file
+            .metadata()
+            .map_err(|e| AppError::io("read source size before copy", e))?
+            .len();
+        let mut dest_file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dest)
+        {
+            Ok(f) => f,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                return Err(AppError::UndoConflict(format!(
+                    "Destination already exists: {}",
+                    dest.display()
+                )));
+            }
+            Err(err) => return Err(AppError::io("create destination across volumes", err)),
+        };
+        match std::io::copy(&mut src_file, &mut dest_file) {
+            Ok(copied) if copied == src_len => Ok(()),
+            Ok(copied) => Err(AppError::Io(format!(
+                "Copy size mismatch ({copied} != {src_len}); source preserved"
+            ))),
+            Err(err) => Err(AppError::io("copy across volumes", err)),
+        }
+    };
+    if let Err(err) = copy_result {
+        let _ = fs::remove_file(dest);
+        return Err(err);
+    }
+
+    for attempt in 1..=MOVE_RETRY_ATTEMPTS {
+        match remove_src(src) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(err) if is_lock_error(&err) && attempt < MOVE_RETRY_ATTEMPTS => {
+                thread::sleep(Duration::from_millis(80 * attempt as u64));
+            }
+            Err(err) => {
+                if src.exists() {
+                    let _ = fs::remove_file(dest);
+                }
+                return if is_lock_error(&err) {
+                    Err(AppError::FileLocked(format!(
+                        "Source file locked after cross-volume copy; new copy removed: {} ({err})",
+                        src.display()
+                    )))
+                } else {
+                    Err(AppError::io("remove source after copy", err))
+                };
+            }
+        }
+    }
+    unreachable!("retry loop always returns on final attempt")
+}
+
 pub fn safe_move_file(src: &Path, dest: &Path) -> AppResult<()> {
     if dest.exists() {
         return Err(AppError::UndoConflict(format!(
@@ -266,18 +319,7 @@ pub fn safe_move_file(src: &Path, dest: &Path) -> AppResult<()> {
         match fs::rename(src, dest) {
             Ok(()) => return Ok(()),
             Err(err) if is_cross_device_error(&err) => {
-                let src_len = fs::metadata(src)
-                    .map_err(|e| AppError::io("read source size before copy", e))?
-                    .len();
-                let copied = fs::copy(src, dest).map_err(|e| AppError::io("copy across volumes", e))?;
-                if copied != src_len {
-                    let _ = fs::remove_file(dest);
-                    return Err(AppError::Io(format!(
-                        "Copy size mismatch ({copied} != {src_len}); source preserved"
-                    )));
-                }
-                fs::remove_file(src).map_err(|e| AppError::io("remove source after copy", e))?;
-                return Ok(());
+                return cross_device_move_with(src, dest, |p| fs::remove_file(p));
             }
             Err(err) if is_lock_error(&err) && attempt < MOVE_RETRY_ATTEMPTS => {
                 thread::sleep(Duration::from_millis(80 * attempt as u64));
@@ -626,6 +668,7 @@ pub fn assign_not_sure_file(
     ensure_within_root(&config.destination_root, &current.destination_path)?;
     safe_move_file(&current.destination_path, &target_file)?;
     if !current.sha256.is_empty() {
+        hash_index.remove_if_path(&current.sha256, &current.destination_path);
         hash_index.record(current.sha256.clone(), target_file.clone());
     }
 
@@ -696,6 +739,7 @@ pub fn assign_disk_not_sure_file(
         .unwrap_or_default();
     safe_move_file(&src, &target_file)?;
     if !hash.is_empty() {
+        hash_index.remove_if_path(&hash, &src);
         hash_index.record(hash.clone(), target_file.clone());
     }
 
@@ -764,6 +808,7 @@ pub fn assign_duplicate_file(
         )?;
         safe_move_file(&src, &target_file)?;
         if !current.sha256.is_empty() {
+            hash_index.remove_if_path(&current.sha256, &src);
             hash_index.record(current.sha256.clone(), target_file.clone());
         }
         let slot = history.find_mut(id)?;
@@ -794,6 +839,7 @@ pub fn assign_duplicate_file(
         .unwrap_or_default();
     safe_move_file(&src, &target_file)?;
     if !hash.is_empty() {
+        hash_index.remove_if_path(&hash, &src);
         hash_index.record(hash.clone(), target_file.clone());
     }
 
@@ -821,8 +867,8 @@ pub fn assign_duplicate_file(
 pub fn send_to_recycle_bin(path: &Path) -> AppResult<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::UI::Shell::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE,
-        SHFILEOPSTRUCTW,
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+        FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW,
     };
     use windows::core::PCWSTR;
 
@@ -831,7 +877,11 @@ pub fn send_to_recycle_bin(path: &Path) -> AppResult<()> {
     wide.push(0);
     wide.push(0);
 
-    let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+    let flags = FOF_ALLOWUNDO
+        | FOF_NOCONFIRMATION
+        | FOF_SILENT
+        | FOF_NOERRORUI
+        | FOF_WANTNUKEWARNING;
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: PCWSTR(wide.as_ptr()),
@@ -841,7 +891,7 @@ pub fn send_to_recycle_bin(path: &Path) -> AppResult<()> {
     let rc = unsafe { SHFileOperationW(&mut op) };
     if rc != 0 || op.fAnyOperationsAborted.as_bool() {
         return Err(AppError::Io(format!(
-            "Unable to send file to Windows Recycle Bin (code {rc}): {}",
+            "Unable to send file to Windows Recycle Bin or operation was cancelled (code {rc}): {}",
             cleaned.display()
         )));
     }
@@ -1218,37 +1268,56 @@ where
         .to_string_lossy()
         .into_owned();
 
-    let existing_folders = config.list_subject_folders().unwrap_or_default();
-    let initial = classify_file_with_folders(&src_canon, &config.rules, None, &existing_folders);
-    let outcome = if needs_content_extraction(&src_canon, &config.rules) {
-        if let Some(text) = extract_text() {
-            classify_file_with_folders(&src_canon, &config.rules, Some(&text), &existing_folders)
+    let hash = match precomputed_hash {
+        Some(h) => h.unwrap_or_default(),
+        None => sha256_file_bounded(&src_canon, MAX_HASH_BYTES)?.unwrap_or_default(),
+    };
+
+    let (target_dir, status, reason, rule_id, duplicate_of) = if !hash.is_empty()
+        && let Some(original) = hash_index.find_existing_original(&hash, &src_canon)
+    {
+        (
+            config.duplicates_dir(),
+            ActionStatus::Duplicate,
+            format!("re-scan: duplicate content matching {}", original.display()),
+            None,
+            Some(original),
+        )
+    } else {
+        let existing_folders = config.list_subject_folders().unwrap_or_default();
+        let initial = classify_file_with_folders(&src_canon, &config.rules, None, &existing_folders);
+        let outcome = if needs_content_extraction(&src_canon, &config.rules) {
+            if let Some(text) = extract_text() {
+                classify_file_with_folders(&src_canon, &config.rules, Some(&text), &existing_folders)
+            } else {
+                initial
+            }
         } else {
             initial
-        }
-    } else {
-        initial
-    };
-    let matched = match outcome {
-        ClassifyOutcome::Matched {
+        };
+        let ClassifyOutcome::Matched {
             rule_id,
             folder,
             reason,
-        } => Some((rule_id, folder, reason)),
-        ClassifyOutcome::NotSure { .. } => None,
+        } = outcome
+        else {
+            return Ok(None);
+        };
+        let safe_folder = validate_folder_name(&folder)?;
+        if safe_folder.eq_ignore_ascii_case(NOT_SURE_DIR)
+            || safe_folder.eq_ignore_ascii_case(DUPLICATES_DIR)
+        {
+            return Ok(None);
+        }
+        (
+            config.destination_root.join(&safe_folder),
+            ActionStatus::Moved,
+            format!("re-scan: {reason}"),
+            Some(rule_id),
+            None,
+        )
     };
 
-    let Some((rule_id, folder, reason)) = matched else {
-        return Ok(None);
-    };
-    let safe_folder = validate_folder_name(&folder)?;
-    if safe_folder.eq_ignore_ascii_case(NOT_SURE_DIR)
-        || safe_folder.eq_ignore_ascii_case(DUPLICATES_DIR)
-    {
-        return Ok(None);
-    }
-
-    let target_dir = config.destination_root.join(&safe_folder);
     let final_dest = if config.dry_run {
         let proposed = collision_safe_path(&target_dir.join(&file_name));
         if !proposed.starts_with(&config.destination_root) {
@@ -1271,9 +1340,9 @@ where
             destination_path: final_dest,
             sha256: String::new(),
             status: ActionStatus::DryRun,
-            reason: format!("re-scan: {reason}"),
-            rule_id: Some(rule_id),
-            duplicate_of: None,
+            reason,
+            rule_id,
+            duplicate_of,
             undone: false,
             user_dropped: false,
             from_disk: false,
@@ -1283,24 +1352,25 @@ where
         return Ok(Some(entry));
     }
 
-    let hash = match precomputed_hash {
-        Some(h) => h.unwrap_or_default(),
-        None => sha256_file_bounded(&src_canon, MAX_HASH_BYTES)?.unwrap_or_default(),
-    };
     safe_move_file(&src_canon, &final_dest)?;
     if !hash.is_empty() {
-        hash_index.record(hash.clone(), final_dest.clone());
+        hash_index.remove_if_path(&hash, &src_canon);
+        if status != ActionStatus::Duplicate {
+            hash_index.record(hash.clone(), final_dest.clone());
+        }
     }
 
+    let src_key = normalized_path_key(&src_canon);
     if let Some(existing) = history.entries.iter_mut().find(|e| {
         e.status == ActionStatus::NeedsReview
             && !e.undone
-            && clean_path(e.destination_path.clone()) == src_canon
+            && normalized_path_key(&e.destination_path) == src_key
     }) {
         existing.destination_path = final_dest;
-        existing.status = ActionStatus::Moved;
-        existing.rule_id = Some(rule_id);
-        existing.reason = format!("re-scan: {reason}");
+        existing.status = status;
+        existing.rule_id = rule_id;
+        existing.duplicate_of = duplicate_of;
+        existing.reason = reason;
         existing.timestamp_ms = now_unix_ms();
         existing.suggested_folders.clear();
         return Ok(Some(existing.clone()));
@@ -1313,10 +1383,10 @@ where
         source_path: src_canon,
         destination_path: final_dest,
         sha256: hash,
-        status: ActionStatus::Moved,
-        reason: format!("re-scan: {reason}"),
-        rule_id: Some(rule_id),
-        duplicate_of: None,
+        status,
+        reason,
+        rule_id,
+        duplicate_of,
         undone: false,
         user_dropped: false,
         from_disk: false,
@@ -1902,5 +1972,79 @@ mod tests {
         let raw = fs::read_to_string(&hist_path).unwrap();
         assert!(!raw.contains("private-code-99"));
         assert!(!raw.contains("private-pin-88"));
+    }
+
+    #[test]
+    fn cross_device_move_refuses_overwrite_and_cleans_dest_on_locked_source() {
+        let tmp = tempdir().unwrap();
+        let src = tmp.path().join("src.pdf");
+        let existing_dest = tmp.path().join("existing.pdf");
+        fs::write(&src, b"new bytes").unwrap();
+        fs::write(&existing_dest, b"keep me").unwrap();
+
+        let err_exists = cross_device_move_with(&src, &existing_dest, |_| Ok(()));
+        assert!(matches!(err_exists, Err(AppError::UndoConflict(_))));
+        assert_eq!(fs::read(&existing_dest).unwrap(), b"keep me");
+        assert!(src.exists());
+
+        let locked_dest = tmp.path().join("locked_dest.pdf");
+        let err_locked = cross_device_move_with(&src, &locked_dest, |_| {
+            Err(std::io::Error::from_raw_os_error(32))
+        });
+        assert!(matches!(err_locked, Err(AppError::FileLocked(_))));
+        assert!(!locked_dest.exists());
+        assert_eq!(fs::read(&src).unwrap(), b"new bytes");
+    }
+
+    #[test]
+    fn rescan_not_sure_routes_duplicates_without_overwriting_original_hash() {
+        let (_tmp, downloads, mut cfg) = setup_env();
+        cfg.ensure_system_dirs().unwrap();
+        cfg.add_rule(crate::config::SubjectRule {
+            id: "rule-bio".into(),
+            name: "Biology".into(),
+            folder: "Biology".into(),
+            keywords: vec!["bio101".into()],
+            extensions: vec![],
+            enabled: true,
+        })
+        .unwrap();
+
+        let orig = downloads.join("bio101_notes.pdf");
+        fs::write(&orig, b"shared biology notes").unwrap();
+        let mut index = HashIndex::default();
+        let mut history = HistoryStore::default();
+        let orig_entry = process_file(&orig, &cfg, &mut index, &mut history, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(orig_entry.status, ActionStatus::Moved);
+
+        let copy_in_ns = cfg.not_sure_dir().join("bio101_copy.pdf");
+        fs::write(&copy_in_ns, b"shared biology notes").unwrap();
+        let rescanned =
+            rescan_single_not_sure_file_with(&copy_in_ns, &cfg, &mut index, &mut history, None, || {
+                None
+            })
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(rescanned.status, ActionStatus::Duplicate);
+        assert!(!copy_in_ns.exists());
+        assert!(rescanned
+            .destination_path
+            .starts_with(clean_path(fs::canonicalize(cfg.duplicates_dir()).unwrap())));
+        assert_eq!(
+            index.find_existing_original(&orig_entry.sha256, &downloads.join("probe.pdf")),
+            Some(orig_entry.destination_path.clone())
+        );
+
+        let moved_dup =
+            assign_duplicate_file(Some(&rescanned.id), "bio101_copy.pdf", "School", &cfg, &mut index, &mut history)
+                .unwrap();
+        assert_eq!(moved_dup.status, ActionStatus::Moved);
+        assert_eq!(
+            index.find_existing_original(&orig_entry.sha256, &downloads.join("probe2.pdf")),
+            Some(orig_entry.destination_path)
+        );
     }
 }

@@ -2,6 +2,9 @@ use crate::config::{now_unix_ms, read_json_or_default, write_json_atomic};
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -53,7 +56,8 @@ impl HistoryStore {
     }
 
     pub fn next_id(&self) -> String {
-        format!("evt-{}-{}", now_unix_ms(), self.entries.len() + 1)
+        let seq = NEXT_EVENT_SEQ.fetch_add(1, Ordering::Relaxed);
+        format!("evt-{}-{seq}", now_unix_ms())
     }
 
     pub fn push(&mut self, entry: HistoryEntry) {
@@ -120,5 +124,33 @@ mod tests {
             store.find_mut("evt-missing"),
             Err(AppError::HistoryEntryNotFound(_))
         ));
+    }
+
+    #[test]
+    fn next_id_never_collides_after_remove_by_id() {
+        let mut store = HistoryStore::default();
+        let make_entry = |id: String| HistoryEntry {
+            id,
+            timestamp_ms: 1,
+            file_name: "f.pdf".into(),
+            source_path: PathBuf::from("a"),
+            destination_path: PathBuf::from("b"),
+            sha256: String::new(),
+            status: ActionStatus::Moved,
+            reason: String::new(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            suggested_folders: Vec::new(),
+        };
+        let id1 = store.next_id();
+        let id2 = store.next_id();
+        store.push(make_entry(id1.clone()));
+        store.push(make_entry(id2));
+        store.remove_by_id(&id1);
+        let id3 = store.next_id();
+        assert!(store.entries.iter().all(|e| e.id != id3));
     }
 }

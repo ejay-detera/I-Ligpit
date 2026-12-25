@@ -10,7 +10,7 @@ pub mod watcher;
 
 use classifier::RulePreviewResult;
 use config::{
-    dedup_paths, list_files_in_dir, migrate_legacy_mascot_config, now_unix_ms,
+    dedup_paths, list_files_in_dir, migrate_legacy_mascot_config, normalized_path_key, now_unix_ms,
     read_json_or_default, write_json_atomic, AppConfig, DiskFileItem, MascotMode, MascotPosition,
     PeekEdge, SubjectRule,
 };
@@ -87,13 +87,6 @@ fn set_below_normal_thread_priority() {
 
 #[cfg(not(windows))]
 fn set_below_normal_thread_priority() {}
-
-fn normalized_path_key(path: &std::path::Path) -> String {
-    mover::clean_path(path.to_path_buf())
-        .to_string_lossy()
-        .replace('/', "\\")
-        .to_ascii_lowercase()
-}
 
 fn reconcile_disk_entries(
     history: &[HistoryEntry],
@@ -300,7 +293,7 @@ struct CoreState {
     scan_cancel: Arc<AtomicBool>,
     scan_paused: Arc<AtomicBool>,
     scan_auto_continue: Arc<AtomicBool>,
-    dry_run_seen: Vec<PathBuf>,
+    dry_run_seen: HashSet<String>,
     not_sure_seen: HashSet<String>,
     cached_pending_review: usize,
 }
@@ -683,6 +676,9 @@ fn start_background_scan(
                 "Sorting is paused. Resume sorting before scanning.".to_string(),
             ));
         }
+        if !continue_pass {
+            guard.dry_run_seen.clear();
+        }
         let (dirs, label) = if kind_owned == "not_sure" {
             if !continue_pass {
                 guard.not_sure_seen.clear();
@@ -784,11 +780,7 @@ fn start_background_scan(
             }
 
             if dry_run && !dry_seen.is_empty() {
-                let unseen: Vec<PathBuf> = all_files
-                    .iter()
-                    .filter(|p| !dry_seen.contains(p))
-                    .cloned()
-                    .collect();
+                let unseen = filter_unseen_not_sure(all_files.clone(), &dry_seen);
                 if !unseen.is_empty() {
                     all_files = unseen;
                 } else if batch_number == 1 {
@@ -894,9 +886,7 @@ fn start_background_scan(
                 };
 
                 let needs_content = classifier::needs_content_extraction(&file, &rules);
-                let is_known_dup = if kind_owned == "watched"
-                    && let Some(ref h) = hash_opt
-                {
+                let is_known_dup = if let Some(ref h) = hash_opt {
                     let managed = app_handle.state::<ManagedState>();
                     managed
                         .0
@@ -960,7 +950,7 @@ fn start_background_scan(
                             }
 
                             if guard.config.dry_run {
-                                guard.dry_run_seen.push(file.clone());
+                                guard.dry_run_seen.insert(normalized_path_key(&file));
                             }
 
                             match step_res {
@@ -1584,6 +1574,7 @@ fn add_rule(
         let added = guard.config.add_rule(rule)?;
         guard.config.create_subject_folder(&added.folder)?;
         guard.not_sure_seen.clear();
+        guard.dry_run_seen.clear();
         guard.persist_config()?;
         (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
@@ -1602,6 +1593,7 @@ fn update_rule(
         let updated = guard.config.update_rule(rule)?;
         guard.config.create_subject_folder(&updated.folder)?;
         guard.not_sure_seen.clear();
+        guard.dry_run_seen.clear();
         guard.persist_config()?;
         (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
@@ -1619,6 +1611,7 @@ fn delete_rule(
         let mut guard = lock_state(&state)?;
         guard.config.delete_rule(&rule_id)?;
         guard.not_sure_seen.clear();
+        guard.dry_run_seen.clear();
         guard.persist_config()?;
         (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
@@ -2994,7 +2987,7 @@ pub fn run() {
                 scan_cancel: Arc::new(AtomicBool::new(false)),
                 scan_paused: Arc::new(AtomicBool::new(false)),
                 scan_auto_continue: Arc::new(AtomicBool::new(false)),
-                dry_run_seen: Vec::new(),
+                dry_run_seen: HashSet::new(),
                 not_sure_seen: HashSet::new(),
                 cached_pending_review: initial_pending_review,
             })));
