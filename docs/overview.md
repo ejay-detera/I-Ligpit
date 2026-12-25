@@ -115,7 +115,7 @@ flowchart LR
 
 ### Frontend (`src/`)
 
-- **Main window ([`App.tsx`](../src/App.tsx), [`App.css`](../src/App.css)):** Operate-mode utility UI with locked sidebar, light/dark tokens, paginated Activity / Needs review / Duplicates views, Rule sandbox & editor, Settings grid, live Scan progress modal, Delete-folder / Reverse-all modals, and the **Create folder & move** confirmation modal.
+- **Main window ([`App.tsx`](../src/App.tsx), [`src/views/`](../src/views/), [`App.css`](../src/App.css)):** Operate-mode utility UI with locked sidebar, light/dark tokens, live Scan progress modal, and the **Create folder & move** confirmation modal. Each tab lives in its own module with its local state and handlers: `ActivityView.tsx`, `ReviewView.tsx`, `DuplicatesView.tsx`, `RulesView.tsx` (with delete-folder modal), and `SettingsView.tsx` (with reverse-all modal), sharing pure helpers and pagination in `viewUtils.tsx`.
 - **Companion surfaces:** `src/mascot/` (Three.js 3D Iggy + SVG fallback + Web Audio sound cues) and `src/popover/PopoverApp.tsx` (quick helper card).
 - **Security boundary:** [`tauri.conf.json`](../src-tauri/tauri.conf.json) enforces `connect-src 'self' ipc: http://ipc.localhost`. Capabilities in `src-tauri/capabilities/` keep `mascot` and `popover` locked down and grant `main` only `dialog:allow-open`.
 

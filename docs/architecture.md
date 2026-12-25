@@ -1,6 +1,6 @@
 # Architecture: I-Ligpit
 
-**Updated:** 2026-12-23 · **Source of truth:** [`foundation.md`](foundation.md) · **Decisions:** [`adr/README.md`](adr/README.md)
+**Updated:** 2026-12-25 · **Source of truth:** [`foundation.md`](foundation.md) · **Decisions:** [`adr/README.md`](adr/README.md)
 
 > **Map, not encyclopedia.** Point to real manifests, configs, and code—never duplicate crate/npm version tables here.
 
@@ -36,7 +36,7 @@ flowchart LR
 | Window, bundle & offline CSP | `src-tauri/tauri.conf.json` |
 | Webview IPC capability allowlist | `src-tauri/capabilities/default.json` |
 | Rust entry point & commands | `src-tauri/src/lib.rs`, `src-tauri/src/main.rs` |
-| React entry point & styles | `src/App.tsx`, `src/App.css` |
+| React entry point, views & styles | `src/App.tsx`, `src/views/`, `src/App.css` |
 | Feature map & planned modules | [`prd.md`](prd.md) §1 |
 
 ## 4. Error Handling Standard
