@@ -128,6 +128,33 @@ pub fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+pub fn clean_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = path.to_str()
+            && let Some(stripped) = s.strip_prefix(r"\\?\")
+            && !stripped.starts_with("UNC\\")
+        {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+pub fn normalized_path_key(path: &Path) -> String {
+    let cleaned = clean_path(path.to_path_buf())
+        .to_string_lossy()
+        .replace('/', "\\");
+    #[cfg(windows)]
+    {
+        cleaned.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        cleaned
+    }
+}
+
 pub fn starter_presets() -> Vec<SubjectRule> {
     vec![
         SubjectRule {

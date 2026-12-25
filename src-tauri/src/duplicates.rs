@@ -1,6 +1,6 @@
-use crate::config::{read_json_or_default, write_json_atomic};
+use crate::config::{normalized_path_key, read_json_or_default, write_json_atomic};
 use crate::error::{AppError, AppResult};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::File;
@@ -10,9 +10,31 @@ use std::path::{Path, PathBuf};
 const HASH_BUFFER_SIZE: usize = 64 * 1024;
 pub const MAX_HASH_BYTES: u64 = 100 * 1024 * 1024;
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PathOrPaths {
+    One(PathBuf),
+    Many(Vec<PathBuf>),
+}
+
+fn deserialize_entries<'de, D>(deserializer: D) -> Result<HashMap<String, Vec<PathBuf>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw: HashMap<String, PathOrPaths> = HashMap::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .map(|(k, v)| match v {
+            PathOrPaths::One(p) => (k, vec![p]),
+            PathOrPaths::Many(ps) => (k, ps),
+        })
+        .collect())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HashIndex {
-    entries: HashMap<String, PathBuf>,
+    #[serde(deserialize_with = "deserialize_entries")]
+    entries: HashMap<String, Vec<PathBuf>>,
 }
 
 pub fn sha256_file_bounded(path: &Path, max_bytes: u64) -> AppResult<Option<String>> {
@@ -56,24 +78,34 @@ impl HashIndex {
     }
 
     pub fn find_existing_original(&mut self, hash: &str, candidate: &Path) -> Option<PathBuf> {
-        let existing = self.entries.get(hash)?.clone();
-        if existing == candidate {
+        let candidate_key = normalized_path_key(candidate);
+        let paths = self.entries.get_mut(hash)?;
+        paths.retain(|p| p.exists());
+        if paths.is_empty() {
+            self.entries.remove(hash);
             return None;
         }
-        if existing.exists() {
-            return Some(existing);
-        }
-        self.entries.remove(hash);
-        None
+        paths
+            .iter()
+            .find(|p| normalized_path_key(p) != candidate_key)
+            .cloned()
     }
 
     pub fn record(&mut self, hash: String, path: PathBuf) {
-        self.entries.insert(hash, path);
+        let key = normalized_path_key(&path);
+        let paths = self.entries.entry(hash).or_default();
+        if !paths.iter().any(|p| normalized_path_key(p) == key) {
+            paths.push(path);
+        }
     }
 
     pub fn remove_if_path(&mut self, hash: &str, path: &Path) {
-        if self.entries.get(hash).is_some_and(|p| p == path) {
-            self.entries.remove(hash);
+        let key = normalized_path_key(path);
+        if let Some(paths) = self.entries.get_mut(hash) {
+            paths.retain(|p| normalized_path_key(p) != key);
+            if paths.is_empty() {
+                self.entries.remove(hash);
+            }
         }
     }
 }
@@ -105,6 +137,43 @@ mod tests {
 
         fs::remove_file(&original).unwrap();
         assert_eq!(index.find_existing_original(&h2, &duplicate), None);
+    }
+
+    #[test]
+    fn normalizes_paths_preserves_original_and_loads_legacy_format() {
+        let tmp = tempdir().unwrap();
+        let orig = tmp.path().join("Original.pdf");
+        let second = tmp.path().join("Secondary.pdf");
+        let third = tmp.path().join("Third.pdf");
+        fs::write(&orig, b"same").unwrap();
+        fs::write(&second, b"same").unwrap();
+        fs::write(&third, b"same").unwrap();
+
+        let hash = sha256_file(&orig).unwrap();
+        let legacy_json = serde_json::json!({
+            "entries": {
+                hash.clone(): orig.to_string_lossy().to_string()
+            }
+        });
+        let mut index: HashIndex = serde_json::from_value(legacy_json).unwrap();
+
+        #[cfg(windows)]
+        {
+            let unc_upper = PathBuf::from(format!(r"\\?\{}", orig.to_string_lossy().to_uppercase()));
+            assert_eq!(index.find_existing_original(&hash, &unc_upper), None);
+        }
+
+        index.record(hash.clone(), second.clone());
+        assert_eq!(
+            index.find_existing_original(&hash, &third),
+            Some(orig.clone())
+        );
+
+        index.remove_if_path(&hash, &second);
+        assert_eq!(
+            index.find_existing_original(&hash, &third),
+            Some(orig.clone())
+        );
     }
 
     #[test]
