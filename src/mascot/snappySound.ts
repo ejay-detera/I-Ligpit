@@ -59,7 +59,7 @@ function scheduleCue(ctx: AudioContext, cue: SoundCue) {
 export function unlockSnappySound(): void {
   const ctx = getAudioContext();
   if (ctx && ctx.state === "suspended") {
-    void ctx.resume().catch(() => {});
+    void ctx.resume().catch((err) => console.warn("Failed to unlock audio:", err));
   }
 }
 
@@ -74,7 +74,7 @@ export function playSnappySound(cue: SoundCue, enabled: boolean): void {
       .then(() => {
         scheduleCue(ctx, cue);
       })
-      .catch(() => {});
+      .catch((err) => console.warn("Failed to resume audio for cue:", err));
     return;
   }
   scheduleCue(ctx, cue);

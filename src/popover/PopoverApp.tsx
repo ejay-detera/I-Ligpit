@@ -15,6 +15,7 @@ import {
   formatIpcError,
   ScanProgress,
 } from "../types";
+import { baseName } from "../views/viewUtils";
 import "../App.css";
 import "./popover.css";
 
@@ -37,6 +38,7 @@ export default function PopoverApp() {
   const [batchNote, setBatchNote] = useState<string | null>(null);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [entering, setEntering] = useState(true);
   const lastSeqRef = useRef<number>(0);
   const snapshotRef = useRef<AppSnapshot | null>(null);
 
@@ -76,9 +78,16 @@ export default function PopoverApp() {
       }),
     ];
 
+    const onFocus = () => {
+      setEntering(false);
+      requestAnimationFrame(() => setEntering(true));
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        void invoke("hide_popover").catch(() => {});
+        void invoke("hide_popover").catch((err) => {
+          setError(formatIpcError(err));
+        });
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
@@ -96,9 +105,11 @@ export default function PopoverApp() {
         });
       }
     };
+    window.addEventListener("focus", onFocus);
     window.addEventListener("keydown", onKeyDown);
 
     return () => {
+      window.removeEventListener("focus", onFocus);
       window.removeEventListener("keydown", onKeyDown);
       for (const p of listeners) {
         void p.then((unlisten) => unlisten());
@@ -137,41 +148,39 @@ export default function PopoverApp() {
     });
   };
 
+  const missingDirs = snapshot?.missing_watched_dirs ?? [];
   const isSideDocked =
     snapshot?.config.mascot.peek_edge === "left" ||
     snapshot?.config.mascot.peek_edge === "right";
-  const dotClass = !snapshot
-    ? "dot-idle"
-    : snapshot.config.paused
-      ? "dot-paused"
-      : snapshot.config.dry_run
-        ? "dot-dry"
-        : "dot-live";
+  const dotClass = !snapshot || snapshot.config.paused
+    ? "dot-paused"
+    : missingDirs.length > 0 || snapshot.config.dry_run
+      ? "dot-warn"
+      : "dot-live";
   const stateLine = !snapshot
     ? "Loading..."
     : snapshot.config.paused
       ? "Paused"
-      : snapshot.config.dry_run
-        ? "Dry-run preview"
-        : "Watching locally";
+      : missingDirs.length > 0
+        ? "Folder missing"
+        : snapshot.config.dry_run
+          ? "Dry-run preview"
+          : "Watching locally";
 
   return (
     <div className="popover-viewport">
-      <div className="popover-card">
-        <header className="popover-top">
-          <div className="popover-identity">
-            <div className="popover-avatar">
-              <BrandMark className="popover-mark" />
-            </div>
-            <div>
-              <h1>Iggy</h1>
-              <p className="popover-status">
-                <span className={`status-dot ${dotClass}`} aria-hidden="true" />
-                <span>{stateLine}</span>
-              </p>
-            </div>
-          </div>
+      <div
+        className={`popover-card ${entering ? "is-entering" : ""}`}
+        onAnimationEnd={() => setEntering(false)}
+      >
+        <BrandMark className="popover-iggy" />
 
+        <header className="popover-head">
+          <h1>Iggy</h1>
+          <p className="popover-status">
+            <span className={`dot ${dotClass}`} aria-hidden="true" />
+            <span>{stateLine}</span>
+          </p>
           <div className="popover-quick-actions">
             <button
               type="button"
@@ -201,145 +210,177 @@ export default function PopoverApp() {
           </div>
         </header>
 
-        {scanProgress?.active && (
-          <div className="popover-alert popover-alert-info" role="status">
-            <span>
-              Scanning{" "}
-              {scanProgress.total > 0
-                ? `${scanProgress.current}/${scanProgress.total}`
-                : "..."}
-            </span>
+        <div className="popover-glass">
+          <div className="popover-scroll">
+            {scanProgress?.active && (
+              <div className="popover-alert popover-alert-info" role="status">
+                <span>
+                  Scanning{" "}
+                  {scanProgress.total > 0
+                    ? `${scanProgress.current}/${scanProgress.total}`
+                    : "..."}
+                </span>
+                <button
+                  type="button"
+                  className="popover-text-btn"
+                  onClick={() =>
+                    void invoke("cancel_scan").catch((err) => setError(formatIpcError(err)))
+                  }
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+
+            {scanProgress && scanProgress.done && !scanProgress.active && scanProgress.remaining > 0 && (
+              <button
+                type="button"
+                className="popover-alert popover-alert-info"
+                onClick={() => void triggerScan()}
+              >
+                <span>{scanProgress.remaining} more files queued</span>
+                <span className="popover-alert-cta">Scan next 50</span>
+              </button>
+            )}
+
+            {snapshot && snapshot.pending_review_count > 0 && (
+              <button
+                type="button"
+                className="popover-alert popover-alert-review"
+                onClick={() => openFullApp("review")}
+              >
+                <span className="banner-text">
+                  <IconAlert />
+                  <span>
+                    {snapshot.pending_review_count} file
+                    {snapshot.pending_review_count === 1 ? "" : "s"} in Not sure
+                  </span>
+                </span>
+                <span className="popover-alert-cta">Review</span>
+              </button>
+            )}
+
+            {batchNote && (
+              <div className="popover-alert popover-alert-info" role="status">
+                <span>{batchNote}</span>
+                <button
+                  type="button"
+                  className="popover-text-btn"
+                  onClick={() => setBatchNote(null)}
+                >
+                  OK
+                </button>
+              </div>
+            )}
+
+            {error && (
+              <div className="popover-alert popover-alert-error" role="alert">
+                <span>{error}</span>
+                <button
+                  type="button"
+                  className="popover-text-btn popover-alert-cta"
+                  onClick={() => void loadState()}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {missingDirs.length > 0 && (
+              <button
+                type="button"
+                className="popover-alert popover-alert-error"
+                onClick={() => openFullApp("settings")}
+              >
+                <span>
+                  {missingDirs.length === 1
+                    ? `${baseName(missingDirs[0])} folder not found`
+                    : `${missingDirs.length} watched folders not found`}
+                </span>
+                <span className="popover-alert-cta">Fix</span>
+              </button>
+            )}
+
+            <div className="popover-options">
+              <div className="option-row">
+                <label htmlFor="pop-dry-run" className="option-label">
+                  Dry-run preview
+                </label>
+                <ToggleSwitch
+                  id="pop-dry-run"
+                  checked={snapshot?.config.dry_run ?? true}
+                  disabled={!snapshot || busy === "dry"}
+                  onChange={(checked) =>
+                    void runAction("dry", () =>
+                      invoke<AppSnapshot>("set_dry_run", { enabled: checked }),
+                    )
+                  }
+                />
+              </div>
+
+              <div className="option-row">
+                <label htmlFor="pop-auto-walk" className="option-label">
+                  Auto-walk &amp; rest
+                </label>
+                <ToggleSwitch
+                  id="pop-auto-walk"
+                  checked={snapshot?.config.mascot.mode === "patrol"}
+                  disabled={!snapshot || busy === "patrol"}
+                  onChange={(checked) =>
+                    void runAction("patrol", () =>
+                      invoke<AppSnapshot>("set_mascot_settings", {
+                        mode: checked ? "patrol" : "stand",
+                      }),
+                    )
+                  }
+                />
+              </div>
+
+              {isSideDocked && (
+                <button
+                  type="button"
+                  className="option-action-row"
+                  onClick={() =>
+                    void invoke("undock_mascot").catch((err) => setError(formatIpcError(err)))
+                  }
+                >
+                  <span>Bring Iggy out</span>
+                  <span className="option-action-hint">&rsaquo;</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <footer className="popover-footer">
             <button
               type="button"
-              className="popover-text-btn"
-              onClick={() => void invoke("cancel_scan").catch(() => {})}
+              className="popover-primary-cta"
+              onClick={() => openFullApp()}
             >
-              Cancel
+              Open I-Ligpit
             </button>
-          </div>
-        )}
-
-        {scanProgress && scanProgress.done && !scanProgress.active && scanProgress.remaining > 0 && (
-          <button
-            type="button"
-            className="popover-alert popover-alert-info"
-            onClick={() => void triggerScan()}
-          >
-            <span>{scanProgress.remaining} more files queued</span>
-            <span className="popover-alert-cta">Scan next 50</span>
-          </button>
-        )}
-
-        {snapshot && snapshot.pending_review_count > 0 && (
-          <button
-            type="button"
-            className="popover-alert popover-alert-review"
-            onClick={() => openFullApp("review")}
-          >
-            <span className="banner-text">
-              <IconAlert />
-              <span>
-                {snapshot.pending_review_count} file
-                {snapshot.pending_review_count === 1 ? "" : "s"} in Not sure
-              </span>
-            </span>
-            <span className="popover-alert-cta">Review</span>
-          </button>
-        )}
-
-        {batchNote && (
-          <div className="popover-alert popover-alert-info" role="status">
-            <span>{batchNote}</span>
-            <button
-              type="button"
-              className="popover-text-btn"
-              onClick={() => setBatchNote(null)}
-            >
-              OK
-            </button>
-          </div>
-        )}
-
-        {error && (
-          <div className="popover-alert popover-alert-error" role="alert">
-            <span>{error}</span>
-          </div>
-        )}
-
-        <div className="popover-options">
-          <div className="option-row">
-            <label htmlFor="pop-dry-run" className="option-label">
-              Dry-run preview
-            </label>
-            <ToggleSwitch
-              id="pop-dry-run"
-              checked={snapshot?.config.dry_run ?? true}
-              disabled={!snapshot || busy === "dry"}
-              onChange={(checked) =>
-                void runAction("dry", () =>
-                  invoke<AppSnapshot>("set_dry_run", { enabled: checked }),
-                )
-              }
-            />
-          </div>
-
-          <div className="option-row">
-            <label htmlFor="pop-auto-walk" className="option-label">
-              Auto-walk &amp; rest
-            </label>
-            <ToggleSwitch
-              id="pop-auto-walk"
-              checked={snapshot?.config.mascot.mode === "patrol"}
-              disabled={!snapshot || busy === "patrol"}
-              onChange={(checked) =>
-                void runAction("patrol", () =>
-                  invoke<AppSnapshot>("set_mascot_settings", {
-                    mode: checked ? "patrol" : "stand",
-                  }),
-                )
-              }
-            />
-          </div>
-
-          {isSideDocked && (
-            <button
-              type="button"
-              className="option-action-row"
-              onClick={() => void invoke("undock_mascot").catch(() => {})}
-            >
-              <span>Bring Iggy out</span>
-              <span className="option-action-hint">Full 3D</span>
-            </button>
-          )}
+            <div className="popover-sublinks">
+              <button
+                type="button"
+                className="popover-text-btn"
+                onClick={() =>
+                  void invoke("open_destination_root").catch((err) =>
+                    setError(formatIpcError(err)),
+                  )
+                }
+              >
+                Open folder
+              </button>
+              <button
+                type="button"
+                className="popover-text-btn"
+                onClick={() => openFullApp("rules")}
+              >
+                Rules &amp; setup
+              </button>
+            </div>
+          </footer>
         </div>
-
-        <footer className="popover-cta-stack">
-          <button
-            type="button"
-            className="btn btn-primary popover-primary-cta"
-            onClick={() => openFullApp()}
-          >
-            Open I-Ligpit
-          </button>
-          <div className="popover-sublinks">
-            <button
-              type="button"
-              className="popover-text-btn"
-              onClick={() =>
-                void invoke("open_destination_root").catch((err) => setError(formatIpcError(err)))
-              }
-            >
-              Open folder
-            </button>
-            <button
-              type="button"
-              className="popover-text-btn"
-              onClick={() => openFullApp("rules")}
-            >
-              Rules &amp; setup
-            </button>
-          </div>
-        </footer>
       </div>
     </div>
   );

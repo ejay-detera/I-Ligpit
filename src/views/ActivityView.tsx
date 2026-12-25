@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { IconFolder, IconSearch, IconUndo } from "../components/Icons";
 import {
@@ -6,7 +6,11 @@ import {
   BatchAssignResult,
   formatIpcError,
   HistoryEntry,
+  ScanProgress,
+  SubjectFolderInfo,
 } from "../types";
+import { pickFolders } from "./activityData";
+import { ActivityHero } from "./ActivityHero";
 import {
   CreateFolderModalState,
   extractFolderLabel,
@@ -20,6 +24,12 @@ import {
 
 type ActivityFilter = "all" | "needs_review" | "sorted";
 const ACTIVITY_PAGE_SIZE = 7;
+
+interface FolderCountState {
+  loading: boolean;
+  count?: number;
+  error?: string;
+}
 
 function getFileBadge(fileName: string): { label: string; cls: string } {
   const dot = fileName.lastIndexOf(".");
@@ -53,19 +63,32 @@ function formatTime(tsMs: number): string {
 }
 
 interface ActivityViewProps {
+  snapshot: AppSnapshot;
+  scanProgress: ScanProgress | null;
   history: HistoryEntry[];
   reviewEntries: HistoryEntry[];
-  duplicateCount: number;
   subjectFolders: string[];
   destRoot: string;
+  watchedDirsList: string[];
+  defaultDownloadDir: string | null;
+  activeScanSource: string;
+  isDefaultWatchedOnly: boolean;
+  newlyMovedIds: Set<string>;
   busyId: string | null;
   setBusyId: (id: string | null) => void;
   setSnapshot: (snap: AppSnapshot) => void;
   setBannerError: (msg: string | null) => void;
   setInfoNotice: (msg: string | null) => void;
-  onNavigateReview: () => void;
-  onNavigateDuplicates: () => void;
-  onReveal: (path: string) => Promise<void>;
+  onSelectScanSource: (val: string) => void;
+  onAddWatchedFolder: () => void;
+  onResetWatchedDirs: () => void;
+  onScanNow: () => void;
+  onResumeSorting: () => void;
+  onEnableAutoMove: () => void;
+  onViewProgress: () => void;
+  onNavigateRules: () => void;
+  onNavigateSettings: () => void;
+  onReveal: (path: string, retryable?: boolean) => Promise<void>;
   onRunCommand: (id: string, fn: () => Promise<AppSnapshot>) => Promise<void>;
   onOpenCreateFolderModal: (next: CreateFolderModalState) => void;
   onSaveRuleFromSelection: (draft: RuleDraft) => void;
@@ -73,18 +96,31 @@ interface ActivityViewProps {
 }
 
 export function ActivityView({
+  snapshot,
+  scanProgress,
   history,
   reviewEntries,
-  duplicateCount,
   subjectFolders,
   destRoot,
+  watchedDirsList,
+  defaultDownloadDir,
+  activeScanSource,
+  isDefaultWatchedOnly,
+  newlyMovedIds,
   busyId,
   setBusyId,
   setSnapshot,
   setBannerError,
   setInfoNotice,
-  onNavigateReview,
-  onNavigateDuplicates,
+  onSelectScanSource,
+  onAddWatchedFolder,
+  onResetWatchedDirs,
+  onScanNow,
+  onResumeSorting,
+  onEnableAutoMove,
+  onViewProgress,
+  onNavigateRules,
+  onNavigateSettings,
   onReveal,
   onRunCommand,
   onOpenCreateFolderModal,
@@ -98,9 +134,53 @@ export function ActivityView({
   const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
   const [bulkTarget, setBulkTarget] = useState("");
   const [bulkError, setBulkError] = useState<string | null>(null);
+  const [folderCounts, setFolderCounts] = useState<Record<string, FolderCountState>>({});
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const bulkInputRef = useRef<HTMLInputElement | null>(null);
+
+  const featuredFolders = useMemo(
+    () => pickFolders(history, subjectFolders, destRoot),
+    [history, subjectFolders, destRoot],
+  );
+  const featuredFoldersKey = featuredFolders.join("\0");
+
+  useEffect(() => {
+    if (featuredFolders.length === 0) {
+      setFolderCounts({});
+      return;
+    }
+    let active = true;
+    setFolderCounts((prev) => {
+      const next: Record<string, FolderCountState> = {};
+      for (const name of featuredFolders) {
+        next[name] = { loading: true, count: prev[name]?.count };
+      }
+      return next;
+    });
+
+    for (const name of featuredFolders) {
+      void invoke<SubjectFolderInfo>("inspect_subject_folder", { name })
+        .then((info) => {
+          if (!active) return;
+          setFolderCounts((prev) => ({
+            ...prev,
+            [name]: { loading: false, count: info.file_count },
+          }));
+        })
+        .catch((err) => {
+          if (!active) return;
+          setFolderCounts((prev) => ({
+            ...prev,
+            [name]: { loading: false, error: formatIpcError(err) },
+          }));
+        });
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [featuredFoldersKey, history.length]);
 
   const filteredActivity = useMemo(() => {
     const q = activitySearch.trim().toLowerCase();
@@ -219,58 +299,104 @@ export function ActivityView({
     });
   }
 
+  const trimmedRoot = destRoot.replace(/[\\/]+$/, "");
+
   return (
     <>
-      <section className="stats-row" aria-label="Summary counts">
-        <button
-          type="button"
-          className="stat-card"
-          onClick={() => {
-            setActivityFilter("all");
+      <h1 className="sr-only">Activity</h1>
+
+      <div className="search-wrap">
+        <span className="search-icon" aria-hidden="true">
+          <IconSearch />
+        </span>
+        <label className="sr-only" htmlFor="activity-search">
+          Search files or subjects
+        </label>
+        <input
+          id="activity-search"
+          type="search"
+          className="search-input"
+          placeholder="Search files or subjects"
+          value={activitySearch}
+          onChange={(e) => {
+            setActivitySearch(e.target.value);
             setActivityPage(1);
           }}
-        >
-          <span className="stat-value">{history.length}</span>
-          <span className="stat-label">Files tracked</span>
-        </button>
-        <button
-          type="button"
-          className="stat-card"
-          onClick={onNavigateReview}
-        >
-          <span className="stat-value stat-review">{reviewEntries.length}</span>
-          <span className="stat-label">Waiting for review</span>
-        </button>
-        <button
-          type="button"
-          className="stat-card"
-          onClick={onNavigateDuplicates}
-        >
-          <span className="stat-value stat-dup">{duplicateCount}</span>
-          <span className="stat-label">Duplicates</span>
-        </button>
-      </section>
+        />
+      </div>
 
-      <div className="toolbar-row">
-        <div className="search-wrap">
-          <span className="search-icon" aria-hidden="true">
-            <IconSearch />
-          </span>
-          <label className="sr-only" htmlFor="activity-search">
-            Search files or subjects
-          </label>
-          <input
-            id="activity-search"
-            type="search"
-            className="search-input"
-            placeholder="Search files or subjects"
-            value={activitySearch}
-            onChange={(e) => {
-              setActivitySearch(e.target.value);
-              setActivityPage(1);
-            }}
-          />
+      <ActivityHero
+        snapshot={snapshot}
+        scanProgress={scanProgress}
+        busyId={busyId}
+        watchedDirsList={watchedDirsList}
+        defaultDownloadDir={defaultDownloadDir}
+        activeScanSource={activeScanSource}
+        isDefaultWatchedOnly={isDefaultWatchedOnly}
+        onSelectScanSource={onSelectScanSource}
+        onAddWatchedFolder={onAddWatchedFolder}
+        onResetWatchedDirs={onResetWatchedDirs}
+        onScanNow={onScanNow}
+        onResumeSorting={onResumeSorting}
+        onEnableAutoMove={onEnableAutoMove}
+        onOpenSettings={onNavigateSettings}
+        onViewProgress={onViewProgress}
+      />
+
+      <div className="section-head">
+        <h3>Folders</h3>
+        <button type="button" className="link link-btn" onClick={onNavigateRules}>
+          See all
+        </button>
+      </div>
+
+      {featuredFolders.length === 0 ? (
+        <div className="folder-empty-line">
+          <span>No folders yet. Add a subject rule to create one.</span>
+          <button type="button" className="btn btn-sm" onClick={onNavigateRules}>
+            Subject rules
+          </button>
         </div>
+      ) : (
+        <div className="folder-grid">
+          {featuredFolders.map((name, idx) => {
+            const info = folderCounts[name];
+            const isLoading = !info || info.loading;
+            const hasErr = Boolean(info?.error);
+            const count = info?.count;
+            const countLabel = isLoading
+              ? "..."
+              : hasErr
+                ? "Count unavailable"
+                : `${count ?? 0} ${(count ?? 0) === 1 ? "file" : "files"}`;
+            const ariaLabel = isLoading
+              ? `Show ${name} in Explorer`
+              : hasErr
+                ? `Show ${name} in Explorer, count unavailable`
+                : `Show ${name} in Explorer, ${count ?? 0} ${(count ?? 0) === 1 ? "file" : "files"}`;
+            return (
+              <button
+                key={name}
+                type="button"
+                className="folder-card"
+                style={{ "--tab": `var(--folder-tab-${(idx % 4) + 1})` } as React.CSSProperties}
+                aria-label={ariaLabel}
+                onClick={() => void onReveal(`${trimmedRoot}\\${name}`)}
+              >
+                <span className="folder-name" title={name}>
+                  {name}
+                </span>
+                <span className="folder-count" title={info?.error ?? undefined}>
+                  {countLabel}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="section-head">
+        <h3>Recent activity</h3>
         <div className="filter-group" role="group" aria-label="Filter activity">
           {(
             [
@@ -295,7 +421,7 @@ export function ActivityView({
         </div>
       </div>
 
-      <section className="panel panel-paged" aria-label="Activity history">
+      <section className="panel" aria-label="Activity history">
         {filteredActivity.length === 0 ? (
           <div className="empty-state">
             <IconFolder />
@@ -323,10 +449,13 @@ export function ActivityView({
                 const suggested = isReview ? suggestKeywordClient(entry.file_name) : null;
                 const folderLabel = extractFolderLabel(entry.destination_path, destRoot);
                 const canUndo = !entry.undone && !entry.from_disk && entry.status !== "dry_run";
+                const isNewMoved = newlyMovedIds.has(entry.id);
                 return (
                   <Fragment key={entry.id}>
                     {bucket !== prevBucket && <div className="day-header">{bucket}</div>}
-                    <div className={`activity-row ${isSelected ? "is-selected" : ""}`}>
+                    <div
+                      className={`activity-row ${isSelected ? "is-selected" : ""} ${isNewMoved ? "is-new-moved" : ""}`}
+                    >
                       <div className="activity-left">
                         <input
                           type="checkbox"

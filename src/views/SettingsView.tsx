@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { IconAlert, IconClose } from "../components/Icons";
+import { Modal } from "../components/Modal";
 import { playSnappySound } from "../mascot/snappySound";
 import {
   AppSnapshot,
@@ -53,17 +54,7 @@ export function SettingsView({
   const [reverseAllError, setReverseAllError] = useState<string | null>(null);
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const [confirmResetHashes, setConfirmResetHashes] = useState(false);
-
-  useEffect(() => {
-    if (!reverseAllTarget) return;
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || busyId) return;
-      setReverseAllTarget(null);
-      setReverseAllError(null);
-    };
-    window.addEventListener("keydown", onEsc);
-    return () => window.removeEventListener("keydown", onEsc);
-  }, [reverseAllTarget, busyId]);
+  const cancelReverseBtnRef = useRef<HTMLButtonElement | null>(null);
 
   async function handleChangeDestinationRoot() {
     setDestError(null);
@@ -613,81 +604,87 @@ export function SettingsView({
       </div>
 
       {reverseAllTarget && (
-        <div className="modal-backdrop">
-          <div
-            className="scan-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="reverse-all-title"
-          >
-            <div className="scan-modal-head">
-              <div>
-                <div className="scan-modal-title-row">
-                  <IconAlert />
-                  <h2 id="reverse-all-title">Restore all sorted files?</h2>
-                </div>
-                <p className="scan-modal-sub">
-                  {reverseAllTarget.file_count === 0
-                    ? "There are no files inside your I-Ligpit Library to move back."
-                    : `This will restore ${reverseAllTarget.file_count} file${reverseAllTarget.file_count === 1 ? "" : "s"} from I-Ligpit Library back to their original folders (or Downloads if unavailable).`}
-                </p>
+        <Modal
+          labelledBy="reverse-all-title"
+          dismissible={!busyId}
+          initialFocusRef={cancelReverseBtnRef}
+          onClose={() => {
+            setReverseAllTarget(null);
+            setReverseAllError(null);
+          }}
+        >
+          <div className="scan-modal-head">
+            <div>
+              <div className="scan-modal-title-row">
+                <IconAlert />
+                <h2 id="reverse-all-title">Restore all sorted files?</h2>
               </div>
-              <button
-                type="button"
-                className="btn btn-quiet btn-sm"
-                aria-label="Close reverse all dialog"
-                disabled={Boolean(busyId)}
-                onClick={() => {
-                  setReverseAllTarget(null);
-                  setReverseAllError(null);
-                }}
-              >
-                <IconClose />
-              </button>
-            </div>
-
-            {reverseAllTarget.file_count > 0 && (
-              <>
-                <span className="mono-path">{reverseAllTarget.downloads_dir}</span>
-                <div className="modal-warn-box">
-                  Existing files in Downloads are never overwritten (duplicates get numbered).
-                  Sorting will be paused automatically so files stay in Downloads until you
-                  resume.
-                </div>
-              </>
-            )}
-
-            {reverseAllError && (
-              <p className="inline-error" role="alert">
-                {reverseAllError}
+              <p className="scan-modal-sub">
+                {reverseAllTarget.file_count === 0
+                  ? "There are no files inside your I-Ligpit Library to move back."
+                  : `This restores ${reverseAllTarget.file_count} file${reverseAllTarget.file_count === 1 ? "" : "s"} from I-Ligpit Library to their original folders.`}
               </p>
-            )}
+            </div>
+            <button
+              type="button"
+              className="btn btn-quiet btn-sm"
+              aria-label="Close reverse all dialog"
+              disabled={Boolean(busyId)}
+              onClick={() => {
+                setReverseAllTarget(null);
+                setReverseAllError(null);
+              }}
+            >
+              <IconClose />
+            </button>
+          </div>
 
-            <div className="scan-modal-actions">
+          {reverseAllTarget.file_count > 0 && (
+            <>
+              <p className="field-hint">
+                If an original folder is gone:{" "}
+                <span className="mono-path">{reverseAllTarget.downloads_dir}</span>
+              </p>
+              <div className="modal-warn-box">
+                Existing files are never overwritten (copies get numbered). Sorting pauses so
+                restored files stay put until you resume.
+              </div>
+            </>
+          )}
+
+          {reverseAllError && (
+            <p className="inline-error" role="alert">
+              {reverseAllError}
+            </p>
+          )}
+
+          <div className="scan-modal-actions">
+            <button
+              ref={cancelReverseBtnRef}
+              type="button"
+              className="btn btn-sm"
+              disabled={Boolean(busyId)}
+              onClick={() => {
+                setReverseAllTarget(null);
+                setReverseAllError(null);
+              }}
+            >
+              {reverseAllTarget.file_count === 0 ? "Close" : "Cancel"}
+            </button>
+            {reverseAllTarget.file_count > 0 && (
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-sm btn-warn"
                 disabled={Boolean(busyId)}
-                onClick={() => {
-                  setReverseAllTarget(null);
-                  setReverseAllError(null);
-                }}
+                onClick={() => void handleConfirmReverseAll()}
               >
-                {reverseAllTarget.file_count === 0 ? "Close" : "Cancel"}
+                {busyId === "reverse-all"
+                  ? "Restoring..."
+                  : `Restore ${reverseAllTarget.file_count} file${reverseAllTarget.file_count === 1 ? "" : "s"}`}
               </button>
-              {reverseAllTarget.file_count > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-warn"
-                  disabled={Boolean(busyId)}
-                  onClick={() => void handleConfirmReverseAll()}
-                >
-                  {busyId === "reverse-all" ? "Restoring..." : "Restore all files"}
-                </button>
-              )}
-            </div>
+            )}
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

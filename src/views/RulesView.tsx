@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { IconAlert, IconClose, IconFolder, IconPlus } from "../components/Icons";
+import { Modal } from "../components/Modal";
 import {
   AppSnapshot,
   formatIpcError,
@@ -51,6 +52,7 @@ export function RulesView({
 }: RulesViewProps) {
   const [sandboxName, setSandboxName] = useState("");
   const [sandboxResult, setSandboxResult] = useState<RulePreviewResult | null>(null);
+  const [sandboxError, setSandboxError] = useState<string | null>(null);
   const [ruleError, setRuleError] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
   const [folderError, setFolderError] = useState<string | null>(null);
@@ -59,6 +61,7 @@ export function RulesView({
   const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null);
   const ruleFormRef = useRef<HTMLFormElement | null>(null);
   const ruleNameInputRef = useRef<HTMLInputElement | null>(null);
+  const cancelDeleteFolderRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setRuleError(null);
@@ -73,28 +76,24 @@ export function RulesView({
   useEffect(() => {
     if (!sandboxName.trim()) {
       setSandboxResult(null);
+      setSandboxError(null);
       return;
     }
     const timer = window.setTimeout(() => {
       void invoke<RulePreviewResult>("preview_rule_match", {
         sampleFilename: sandboxName,
       })
-        .then((res) => setSandboxResult(res))
-        .catch(() => setSandboxResult(null));
+        .then((res) => {
+          setSandboxResult(res);
+          setSandboxError(null);
+        })
+        .catch((err) => {
+          setSandboxResult(null);
+          setSandboxError(formatIpcError(err));
+        });
     }, 100);
     return () => window.clearTimeout(timer);
   }, [sandboxName, rules]);
-
-  useEffect(() => {
-    if (!folderDeleteTarget) return;
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || busyId) return;
-      setFolderDeleteTarget(null);
-      setFolderDeleteError(null);
-    };
-    window.addEventListener("keydown", onEsc);
-    return () => window.removeEventListener("keydown", onEsc);
-  }, [folderDeleteTarget, busyId]);
 
   async function handleOpenDeleteFolder(name: string) {
     setFolderError(null);
@@ -144,7 +143,7 @@ export function RulesView({
       } else {
         setFolderDeleteTarget(null);
         setInfoNotice(
-          `Moved ${res.moved} file${res.moved === 1 ? "" : "s"} from "${targetName}" back to Downloads${res.removed_folder ? " and removed the folder" : ""}. Sorting is paused so they stay in Downloads.`,
+          `Put ${res.moved} file${res.moved === 1 ? "" : "s"} back${res.removed_folder ? " and removed the folder" : ""}. Sorting is paused so they stay there.`,
         );
       }
     } catch (err) {
@@ -234,6 +233,11 @@ export function RulesView({
             role="status"
           >
             {sandboxName.trim()} → {sandboxResult.folder ?? "Not sure"} ({sandboxResult.reason})
+          </p>
+        )}
+        {sandboxError && (
+          <p className="inline-error" role="alert">
+            Preview failed: {sandboxError}
           </p>
         )}
       </section>
@@ -457,100 +461,106 @@ export function RulesView({
       </section>
 
       {folderDeleteTarget && (
-        <div className="modal-backdrop">
-          <div
-            className="scan-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="delete-folder-title"
-          >
-            <div className="scan-modal-head">
-              <div>
-                <div className="scan-modal-title-row">
-                  <IconAlert />
-                  <h2 id="delete-folder-title">
-                    {folderDeleteTarget.file_count > 0 || folderDeleteTarget.folder_count > 0
-                      ? `Delete "${folderDeleteTarget.name}"?`
-                      : `Delete empty folder "${folderDeleteTarget.name}"?`}
-                  </h2>
-                </div>
-                <p className="scan-modal-sub">
+        <Modal
+          labelledBy="delete-folder-title"
+          dismissible={!busyId}
+          initialFocusRef={cancelDeleteFolderRef}
+          onClose={() => {
+            setFolderDeleteTarget(null);
+            setFolderDeleteError(null);
+          }}
+        >
+          <div className="scan-modal-head">
+            <div>
+              <div className="scan-modal-title-row">
+                <IconAlert />
+                <h2 id="delete-folder-title">
                   {folderDeleteTarget.file_count > 0 || folderDeleteTarget.folder_count > 0
-                    ? `This folder has ${folderDeleteTarget.file_count} file${folderDeleteTarget.file_count === 1 ? "" : "s"}${folderDeleteTarget.folder_count > 0 ? ` and ${folderDeleteTarget.folder_count} subfolder${folderDeleteTarget.folder_count === 1 ? "" : "s"}` : ""} inside it. Are you sure you want to delete this folder?`
-                    : "This folder is empty and will be moved to the Windows Recycle Bin."}
-                </p>
+                    ? `Delete the "${folderDeleteTarget.name}" folder?`
+                    : `Delete the empty "${folderDeleteTarget.name}" folder?`}
+                </h2>
               </div>
-              <button
-                type="button"
-                className="btn btn-quiet btn-sm"
-                aria-label="Close delete folder dialog"
-                disabled={Boolean(busyId)}
-                onClick={() => {
-                  setFolderDeleteTarget(null);
-                  setFolderDeleteError(null);
-                }}
-              >
-                <IconClose />
-              </button>
+              <p className="scan-modal-sub">
+                {folderDeleteTarget.file_count > 0 || folderDeleteTarget.folder_count > 0
+                  ? `Choose what happens to its ${folderDeleteTarget.file_count} file${folderDeleteTarget.file_count === 1 ? "" : "s"}${folderDeleteTarget.folder_count > 0 ? ` and ${folderDeleteTarget.folder_count} subfolder${folderDeleteTarget.folder_count === 1 ? "" : "s"}` : ""}.`
+                  : "It goes to the Windows Recycle Bin."}
+              </p>
             </div>
+            <button
+              type="button"
+              className="btn btn-quiet btn-sm"
+              aria-label="Close delete folder dialog"
+              disabled={Boolean(busyId)}
+              onClick={() => {
+                setFolderDeleteTarget(null);
+                setFolderDeleteError(null);
+              }}
+            >
+              <IconClose />
+            </button>
+          </div>
 
-            {rules.some(
-              (r) => r.folder.toLowerCase() === folderDeleteTarget.name.toLowerCase(),
-            ) && (
-              <div className="modal-warn-box">
-                A subject rule still points to <strong>{folderDeleteTarget.name}/</strong>. Future
-                matching files will recreate it unless you edit or delete that rule.
-              </div>
-            )}
+          {rules.some(
+            (r) => r.folder.toLowerCase() === folderDeleteTarget.name.toLowerCase(),
+          ) && (
+            <div className="modal-warn-box">
+              A subject rule still points to <strong>{folderDeleteTarget.name}/</strong>. Future
+              matching files will recreate it unless you edit or delete that rule.
+            </div>
+          )}
 
+          {folderDeleteTarget.file_count > 0 && (
+            <p className="field-hint">
+              Put files back returns each file to the folder it came from, or Downloads if that
+              folder is gone. Sorting pauses so they stay there.
+            </p>
+          )}
+
+          {folderDeleteError && (
+            <p className="inline-error" role="alert">
+              {folderDeleteError}
+            </p>
+          )}
+
+          <div className="scan-modal-actions">
+            <button
+              ref={cancelDeleteFolderRef}
+              type="button"
+              className="btn btn-sm"
+              disabled={Boolean(busyId)}
+              onClick={() => {
+                setFolderDeleteTarget(null);
+                setFolderDeleteError(null);
+              }}
+            >
+              Cancel
+            </button>
             {folderDeleteTarget.file_count > 0 && (
-              <p className="field-hint">
-                You can move the files safely back to Downloads (sorting pauses automatically so
-                they stay there) or move the whole folder to the Windows Recycle Bin.
-              </p>
-            )}
-
-            {folderDeleteError && (
-              <p className="inline-error" role="alert">
-                {folderDeleteError}
-              </p>
-            )}
-
-            <div className="scan-modal-actions">
               <button
                 type="button"
                 className="btn btn-sm"
                 disabled={Boolean(busyId)}
-                onClick={() => {
-                  setFolderDeleteTarget(null);
-                  setFolderDeleteError(null);
-                }}
+                onClick={() => void handleConfirmRestoreAndDeleteFolder()}
               >
-                Cancel
+                {busyId === "delete-folder-restore"
+                  ? "Putting back..."
+                  : "Put files back & delete"}
               </button>
-              {folderDeleteTarget.file_count > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-warn"
-                  disabled={Boolean(busyId)}
-                  onClick={() => void handleConfirmRestoreAndDeleteFolder()}
-                >
-                  {busyId === "delete-folder-restore"
-                    ? "Moving..."
-                    : "Move files to Downloads & delete"}
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-sm btn-recycle"
-                disabled={Boolean(busyId)}
-                onClick={() => void handleConfirmDeleteFolderRecycle()}
-              >
-                {busyId === "delete-folder-recycle" ? "Deleting..." : "Move to Recycle Bin"}
-              </button>
-            </div>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm btn-danger-solid"
+              disabled={Boolean(busyId)}
+              onClick={() => void handleConfirmDeleteFolderRecycle()}
+            >
+              {busyId === "delete-folder-recycle"
+                ? "Deleting..."
+                : folderDeleteTarget.file_count > 0
+                  ? `Recycle ${folderDeleteTarget.file_count} file${folderDeleteTarget.file_count === 1 ? "" : "s"}`
+                  : "Delete folder"}
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );
