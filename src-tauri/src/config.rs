@@ -637,6 +637,17 @@ pub fn validate_rule(rule: &SubjectRule) -> AppResult<()> {
 }
 
 pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> AppResult<()> {
+    write_json_atomic_with_rename(path, value, |src, dst| fs::rename(src, dst))
+}
+
+fn write_json_atomic_with_rename<T: Serialize, F>(
+    path: &Path,
+    value: &T,
+    mut rename_fn: F,
+) -> AppResult<()>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io("create state dir", e))?;
     }
@@ -650,10 +661,19 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> AppResult<()> 
         file.sync_all()
             .map_err(|e| AppError::io("sync temp state file", e))?;
     }
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        AppError::io("commit state file", e)
-    })
+    for attempt in 1..=4 {
+        match rename_fn(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if crate::watcher::is_lock_error(&e) && attempt < 4 => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(AppError::io("commit state file", e));
+            }
+        }
+    }
+    unreachable!("rename loop always returns")
 }
 
 pub fn read_json_or_default<T: DeserializeOwned>(path: &Path, default: impl FnOnce() -> T) -> AppResult<T> {
@@ -663,6 +683,68 @@ pub fn read_json_or_default<T: DeserializeOwned>(path: &Path, default: impl FnOn
     let bytes = fs::read(path).map_err(|e| AppError::io("read state file", e))?;
     let payload = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
     Ok(serde_json::from_slice(payload)?)
+}
+
+pub fn read_json_or_recover<T: DeserializeOwned>(
+    path: &Path,
+    default: impl FnOnce() -> T,
+) -> AppResult<(T, Option<String>)> {
+    if !path.exists() {
+        return Ok((default(), None));
+    }
+    let bytes = fs::read(path).map_err(|e| AppError::io("read state file", e))?;
+    let payload = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    match serde_json::from_slice(payload) {
+        Ok(val) => Ok((val, None)),
+        Err(err) => {
+            let mut backup_os = path.as_os_str().to_os_string();
+            backup_os.push(format!(".corrupt-{}.bak", now_unix_ms()));
+            let backup_path = PathBuf::from(backup_os);
+            let _ = fs::rename(path, &backup_path);
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            let backup_name = backup_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| backup_path.display().to_string());
+            Ok((
+                default(),
+                Some(format!(
+                    "Recovered from corrupt {name} ({err}); saved backup as {backup_name} and loaded defaults."
+                )),
+            ))
+        }
+    }
+}
+
+pub fn cleanup_stale_temp_files(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else {
+            continue;
+        };
+        if !name.contains(".tmp-") {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age.as_secs() >= 3600);
+        if old {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -900,5 +982,56 @@ mod tests {
                 .unwrap();
         assert_eq!(loaded.destination_root, PathBuf::from(r"C:\SnapShelf Library"));
         assert!(loaded.dry_run);
+    }
+
+    #[test]
+    fn read_json_or_recover_backs_up_corrupt_file_and_returns_defaults() {
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("config.json");
+        fs::write(&file, b"{ not valid json").unwrap();
+
+        let (cfg, warn) = read_json_or_recover(&file, || {
+            AppConfig::with_defaults(vec![], tmp.path().join("Library"))
+        })
+        .unwrap();
+        assert!(warn.is_some());
+        assert!(!file.exists());
+        assert!(cfg.dry_run);
+        let backups: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("config.json.corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+    }
+
+    #[test]
+    fn write_json_atomic_retries_lock_errors_and_cleans_up_on_persistent_failure() {
+        let tmp = tempdir().unwrap();
+        let target = tmp.path().join("state.json");
+        let mut attempts = 0usize;
+        write_json_atomic_with_rename(&target, &serde_json::json!({ "ok": true }), |src, dst| {
+            attempts += 1;
+            if attempts < 3 {
+                Err(std::io::Error::from_raw_os_error(32))
+            } else {
+                fs::rename(src, dst)
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, 3);
+        assert!(target.is_file());
+
+        let fail_target = tmp.path().join("fail.json");
+        let err = write_json_atomic_with_rename(&fail_target, &serde_json::json!({ "ok": false }), |_, _| {
+            Err(std::io::Error::from_raw_os_error(32))
+        });
+        assert!(err.is_err());
+        let leftovers: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty());
     }
 }

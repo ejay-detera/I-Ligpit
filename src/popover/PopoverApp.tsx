@@ -37,28 +37,36 @@ export default function PopoverApp() {
   const [batchNote, setBatchNote] = useState<string | null>(null);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const lastSeqRef = useRef<number>(0);
   const snapshotRef = useRef<AppSnapshot | null>(null);
 
   useEffect(() => {
     snapshotRef.current = snapshot;
   }, [snapshot]);
 
+  const applySnapshot = useCallback((next: AppSnapshot) => {
+    const seq = next.snapshot_seq ?? 0;
+    if (seq > 0 && seq < lastSeqRef.current) return;
+    if (seq > lastSeqRef.current) lastSeqRef.current = seq;
+    setSnapshot(next);
+  }, []);
+
   const loadState = useCallback(async () => {
     try {
       const snap = await invoke<AppSnapshot>("get_state");
-      setSnapshot(snap);
+      applySnapshot(snap);
       setError(null);
     } catch (err) {
       setError(formatIpcError(err));
     }
-  }, []);
+  }, [applySnapshot]);
 
   useEffect(() => {
     void loadState();
 
     const listeners: Promise<() => void>[] = [
       listen<AppSnapshot>("iligpit://state-changed", (e) => {
-        setSnapshot(e.payload);
+        applySnapshot(e.payload);
       }),
       listen<DropBatchSummary>("iligpit://drop-batch-result", (e) => {
         setBatchNote(formatBatchSummary(e.payload));
@@ -96,14 +104,14 @@ export default function PopoverApp() {
         void p.then((unlisten) => unlisten());
       }
     };
-  }, [loadState]);
+  }, [loadState, applySnapshot]);
 
   async function runAction(id: string, fn: () => Promise<AppSnapshot>) {
     setBusy(id);
     setError(null);
     try {
       const snap = await fn();
-      setSnapshot(snap);
+      applySnapshot(snap);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {

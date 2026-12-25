@@ -126,6 +126,7 @@ export interface HistoryEntry {
 }
 
 export interface AppSnapshot {
+  snapshot_seq?: number;
   config: AppConfig;
   subject_folders: string[];
   history: HistoryEntry[];
@@ -134,6 +135,7 @@ export interface AppSnapshot {
   shortcut_status: string | null;
   autostart_enabled: boolean;
   default_download_dir?: string | null;
+  startup_warning?: string | null;
 }
 
 export interface SubjectFolderInfo {

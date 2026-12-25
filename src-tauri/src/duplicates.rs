@@ -1,4 +1,6 @@
-use crate::config::{normalized_path_key, read_json_or_default, write_json_atomic};
+use crate::config::{
+    normalized_path_key, read_json_or_default, read_json_or_recover, write_json_atomic,
+};
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
@@ -71,6 +73,10 @@ pub fn sha256_file(path: &Path) -> AppResult<String> {
 impl HashIndex {
     pub fn load(path: &Path) -> AppResult<Self> {
         read_json_or_default(path, Self::default)
+    }
+
+    pub fn load_or_recover(path: &Path) -> AppResult<(Self, Option<String>)> {
+        read_json_or_recover(path, Self::default)
     }
 
     pub fn save(&self, path: &Path) -> AppResult<()> {

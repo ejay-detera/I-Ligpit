@@ -68,6 +68,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const [startupWarningDismissed, setStartupWarningDismissed] = useState(false);
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const [reviewNotice, setReviewNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -88,10 +89,18 @@ export default function App() {
 
   const mainRef = useRef<HTMLElement | null>(null);
   const createFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const lastSeqRef = useRef<number>(0);
   const snapshotRef = useRef<AppSnapshot | null>(null);
   useEffect(() => {
     snapshotRef.current = snapshot;
   }, [snapshot]);
+
+  const applySnapshot = useCallback((next: AppSnapshot) => {
+    const seq = next.snapshot_seq ?? 0;
+    if (seq > 0 && seq < lastSeqRef.current) return;
+    if (seq > lastSeqRef.current) lastSeqRef.current = seq;
+    setSnapshot(next);
+  }, []);
 
   useEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0;
@@ -102,20 +111,20 @@ export default function App() {
     setLoadError(null);
     try {
       const snap = await invoke<AppSnapshot>("get_state");
-      setSnapshot(snap);
+      applySnapshot(snap);
     } catch (err) {
       setLoadError(formatIpcError(err));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applySnapshot]);
 
   useEffect(() => {
     void loadState();
 
     const unlisteners: Promise<() => void>[] = [
       listen<AppSnapshot>("iligpit://state-changed", (event) => {
-        setSnapshot(event.payload);
+        applySnapshot(event.payload);
       }),
       listen<HistoryEntry>("iligpit://needs-review", (event) => {
         setReviewNotice(`Moved "${event.payload.file_name}" to Not sure.`);
@@ -155,7 +164,7 @@ export default function App() {
           setBannerError(null);
           try {
             const snap = await invoke<AppSnapshot>("undo_move", { entryId: latest.id });
-            setSnapshot(snap);
+            applySnapshot(snap);
             setInfoNotice(`Restored "${latest.file_name}"`);
           } catch (err) {
             setBannerError(formatIpcError(err));
@@ -173,14 +182,14 @@ export default function App() {
         void p.then((unlisten) => unlisten());
       }
     };
-  }, [loadState]);
+  }, [loadState, applySnapshot]);
 
   async function runCommand(id: string, fn: () => Promise<AppSnapshot>) {
     setBusyId(id);
     setBannerError(null);
     try {
       const snap = await fn();
-      setSnapshot(snap);
+      applySnapshot(snap);
     } catch (err) {
       setBannerError(formatIpcError(err));
     } finally {
@@ -354,7 +363,7 @@ export default function App() {
           fileName: entry.file_name,
           folderName: cleanName,
         });
-        setSnapshot(snap);
+        applySnapshot(snap);
         createFolderModal.onSuccess?.();
         setCreateFolderModal(null);
         setInfoNotice(`Created ${cleanName}/ and moved "${entry.file_name}".`);
@@ -373,7 +382,7 @@ export default function App() {
         folderName: cleanName,
         learnKeyword: learnKw,
       });
-      setSnapshot(res.snapshot);
+      applySnapshot(res.snapshot);
       if (res.errors.length > 0) {
         setCreateFolderError(
           res.moved > 0
@@ -406,7 +415,7 @@ export default function App() {
       if (!picked || typeof picked !== "string") return;
       setBusyId("add-watched");
       const snap = await invoke<AppSnapshot>("add_watched_dir", { path: picked });
-      setSnapshot(snap);
+      applySnapshot(snap);
       if (selectAfter) {
         const added = snap.config.watched_dirs.find((dir) => sameWinPath(dir, picked));
         setSelectedScanSource(added ?? picked);
@@ -427,7 +436,7 @@ export default function App() {
     setBusyId("reset-watched");
     try {
       const snap = await invoke<AppSnapshot>("reset_watched_dirs_to_default");
-      setSnapshot(snap);
+      applySnapshot(snap);
       setSelectedScanSource(null);
       setInfoNotice("Watched folder reset to Downloads (default).");
     } catch (err) {
@@ -802,6 +811,23 @@ export default function App() {
           </div>
         )}
 
+        {snapshot?.startup_warning && !startupWarningDismissed && (
+          <div className="banner banner-error" role="alert">
+            <span className="banner-text">
+              <IconAlert />
+              <span>{snapshot.startup_warning}</span>
+            </span>
+            <button
+              type="button"
+              className="btn btn-quiet"
+              aria-label="Dismiss recovery warning"
+              onClick={() => setStartupWarningDismissed(true)}
+            >
+              <IconClose />
+            </button>
+          </div>
+        )}
+
         {bannerError && (
           <div className="banner banner-error" role="alert">
             <span className="banner-text">
@@ -856,7 +882,7 @@ export default function App() {
             destRoot={destRoot}
             busyId={busyId}
             setBusyId={setBusyId}
-            setSnapshot={setSnapshot}
+            setSnapshot={applySnapshot}
             setBannerError={setBannerError}
             setInfoNotice={setInfoNotice}
             onNavigateReview={() => {
@@ -882,7 +908,7 @@ export default function App() {
             destRoot={destRoot}
             busyId={busyId}
             setBusyId={setBusyId}
-            setSnapshot={setSnapshot}
+            setSnapshot={applySnapshot}
             setBannerError={setBannerError}
             setInfoNotice={setInfoNotice}
             onReveal={handleReveal}
@@ -901,7 +927,7 @@ export default function App() {
             destRoot={destRoot}
             busyId={busyId}
             setBusyId={setBusyId}
-            setSnapshot={setSnapshot}
+            setSnapshot={applySnapshot}
             setInfoNotice={setInfoNotice}
             onReveal={handleReveal}
             onRunCommand={runCommand}
@@ -923,7 +949,7 @@ export default function App() {
             setRuleFormOpen={setRuleFormOpen}
             busyId={busyId}
             setBusyId={setBusyId}
-            setSnapshot={setSnapshot}
+            setSnapshot={applySnapshot}
             setInfoNotice={setInfoNotice}
             onRunCommand={runCommand}
             onRuleSavedWithPendingReview={() => setPostRuleRescanPrompt(true)}
@@ -942,7 +968,7 @@ export default function App() {
             setWatchedError={setWatchedError}
             busyId={busyId}
             setBusyId={setBusyId}
-            setSnapshot={setSnapshot}
+            setSnapshot={applySnapshot}
             setBannerError={setBannerError}
             setInfoNotice={setInfoNotice}
             onRunCommand={runCommand}
