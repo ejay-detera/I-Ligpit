@@ -9,9 +9,6 @@ function getAudioContext(): AudioContext | null {
   if (!sharedCtx) {
     sharedCtx = new Ctor();
   }
-  if (sharedCtx.state === "suspended") {
-    void sharedCtx.resume().catch(() => {});
-  }
   return sharedCtx;
 }
 
@@ -41,24 +38,44 @@ function playTone(
   osc.stop(start + durationSec + 0.02);
 }
 
+function scheduleCue(ctx: AudioContext, cue: SoundCue) {
+  switch (cue) {
+    case "drop":
+      playTone(ctx, 500, 760, 0.1, 0.28, 0, "triangle");
+      break;
+    case "sorted":
+      playTone(ctx, 523.25, 523.25, 0.11, 0.24, 0, "sine");
+      playTone(ctx, 659.25, 783.99, 0.16, 0.24, 0.08, "sine");
+      break;
+    case "review":
+      playTone(ctx, 440, 392, 0.14, 0.22, 0, "triangle");
+      break;
+    case "undo":
+      playTone(ctx, 360, 250, 0.1, 0.22, 0, "sine");
+      break;
+  }
+}
+
+export function unlockSnappySound(): void {
+  const ctx = getAudioContext();
+  if (ctx && ctx.state === "suspended") {
+    void ctx.resume().catch(() => {});
+  }
+}
+
 export function playSnappySound(cue: SoundCue, enabled: boolean): void {
   if (!enabled) return;
   const ctx = getAudioContext();
   if (!ctx) return;
 
-  switch (cue) {
-    case "drop":
-      playTone(ctx, 500, 740, 0.08, 0.06, 0, "triangle");
-      break;
-    case "sorted":
-      playTone(ctx, 523.25, 523.25, 0.09, 0.045, 0, "sine");
-      playTone(ctx, 659.25, 698.46, 0.12, 0.045, 0.065, "sine");
-      break;
-    case "review":
-      playTone(ctx, 440, 392, 0.11, 0.04, 0, "triangle");
-      break;
-    case "undo":
-      playTone(ctx, 360, 260, 0.075, 0.04, 0, "sine");
-      break;
+  if (ctx.state === "suspended") {
+    void ctx
+      .resume()
+      .then(() => {
+        scheduleCue(ctx, cue);
+      })
+      .catch(() => {});
+    return;
   }
+  scheduleCue(ctx, cue);
 }

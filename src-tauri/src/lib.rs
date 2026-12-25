@@ -59,6 +59,7 @@ pub struct ScanProgress {
     pub paused: bool,
     pub auto_continue: bool,
     pub current_file: Option<String>,
+    pub source_label: Option<String>,
     pub moved: usize,
     pub needs_review: usize,
     pub duplicate: usize,
@@ -179,6 +180,7 @@ pub struct AppSnapshot {
     pub shortcut_label: String,
     pub shortcut_status: Option<String>,
     pub autostart_enabled: bool,
+    pub default_download_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -311,6 +313,11 @@ impl CoreState {
         let (reconciled, pending_review_count) =
             reconcile_disk_entries(&self.history.entries, &not_sure_files, &dup_files);
         self.cached_pending_review = pending_review_count;
+        let default_download_dir = app
+            .path()
+            .download_dir()
+            .ok()
+            .map(|p| mover::clean_path(p).to_string_lossy().into_owned());
         Ok(AppSnapshot {
             config: self.config.clone(),
             subject_folders: self.config.list_subject_folders()?,
@@ -319,6 +326,7 @@ impl CoreState {
             shortcut_label: GLOBAL_SHORTCUT_LABEL.to_string(),
             shortcut_status: self.shortcut_status.clone(),
             autostart_enabled,
+            default_download_dir,
         })
     }
 
@@ -619,14 +627,50 @@ fn toggle_popover_internal(app: &AppHandle) {
     let _ = pop.set_focus();
 }
 
+fn folder_display_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+fn resolve_scan_target_dirs(
+    watched_dirs: &[PathBuf],
+    target_dir: Option<&str>,
+) -> AppResult<(Vec<PathBuf>, String)> {
+    let Some(raw) = target_dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        let label = if watched_dirs.len() == 1 {
+            folder_display_name(&watched_dirs[0])
+        } else {
+            "All watched folders".to_string()
+        };
+        return Ok((watched_dirs.to_vec(), label));
+    };
+    let target_path = PathBuf::from(raw);
+    let target_canon = std::fs::canonicalize(&target_path)
+        .map(mover::clean_path)
+        .unwrap_or_else(|_| mover::clean_path(target_path.clone()));
+    let matched = watched_dirs.iter().find(|existing| {
+        let ex_canon = std::fs::canonicalize(existing)
+            .map(mover::clean_path)
+            .unwrap_or_else(|_| mover::clean_path(existing.to_path_buf()));
+        ex_canon == target_canon || existing.as_path() == target_path.as_path()
+    });
+    match matched {
+        Some(dir) => Ok((vec![dir.clone()], folder_display_name(dir))),
+        None => Err(AppError::path_escape(&target_path)),
+    }
+}
+
 fn start_background_scan(
     app: &AppHandle,
     kind: &str,
     auto_continue: bool,
     continue_pass: bool,
+    target_dir: Option<String>,
 ) -> AppResult<ScanProgress> {
     let kind_owned = kind.to_string();
-    let (scan_in_flight, scan_cancel, scan_paused, scan_auto_continue) = {
+    let (scan_in_flight, scan_cancel, scan_paused, scan_auto_continue, resolved_dirs, source_label) = {
         let managed = app.state::<ManagedState>();
         let mut guard = managed
             .0
@@ -637,14 +681,21 @@ fn start_background_scan(
                 "Sorting is paused. Resume sorting before scanning.".to_string(),
             ));
         }
-        if kind_owned == "not_sure" && !continue_pass {
-            guard.not_sure_seen.clear();
-        }
+        let (dirs, label) = if kind_owned == "not_sure" {
+            if !continue_pass {
+                guard.not_sure_seen.clear();
+            }
+            (Vec::new(), "Not sure".to_string())
+        } else {
+            resolve_scan_target_dirs(&guard.config.watched_dirs, target_dir.as_deref())?
+        };
         (
             guard.scan_in_flight.clone(),
             guard.scan_cancel.clone(),
             guard.scan_paused.clone(),
             guard.scan_auto_continue.clone(),
+            dirs,
+            label,
         )
     };
 
@@ -667,6 +718,7 @@ fn start_background_scan(
         paused: false,
         auto_continue,
         current_file: None,
+        source_label: Some(source_label),
         moved: 0,
         needs_review: 0,
         duplicate: 0,
@@ -690,7 +742,7 @@ fn start_background_scan(
             batch_number += 1;
             progress.batch_number = batch_number;
 
-            let (watched_dirs, not_sure_dir, rules, dry_run, dry_seen, not_sure_seen) = {
+            let (not_sure_dir, rules, dry_run, dry_seen, not_sure_seen) = {
                 let managed = app_handle.state::<ManagedState>();
                 let Ok(guard) = managed.0.lock() else {
                     scan_in_flight.store(false, Ordering::SeqCst);
@@ -698,7 +750,6 @@ fn start_background_scan(
                     return;
                 };
                 (
-                    guard.config.watched_dirs.clone(),
                     guard.config.not_sure_dir(),
                     guard.config.rules.clone(),
                     guard.config.dry_run,
@@ -717,7 +768,7 @@ fn start_background_scan(
                     all_files = unseen;
                 }
             } else {
-                for dir in &watched_dirs {
+                for dir in &resolved_dirs {
                     match watcher::list_candidate_files(dir) {
                         Ok(files) => all_files.extend(files),
                         Err(err) => {
@@ -1200,7 +1251,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
     match id {
         "open" | "m_open" => show_main_window(app, None),
         "scan" | "m_scan" => {
-            if let Err(err) = start_background_scan(app, "watched", false, false) {
+            if let Err(err) = start_background_scan(app, "watched", false, false, None) {
                 let _ = app.emit("iligpit://error", err);
             }
         }
@@ -1592,6 +1643,137 @@ fn create_subject_folder(
 }
 
 #[tauri::command]
+fn inspect_subject_folder(
+    name: String,
+    state: State<'_, ManagedState>,
+) -> AppResult<mover::SubjectFolderInfo> {
+    let guard = lock_state(&state)?;
+    mover::inspect_subject_folder(&name, &guard.config)
+}
+
+#[tauri::command]
+fn delete_subject_folder(
+    name: String,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    let (snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        mover::delete_subject_folder(&name, &guard.config)?;
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RestoreCommandResult {
+    pub snapshot: AppSnapshot,
+    pub moved: usize,
+    pub errors: Vec<String>,
+    pub removed_folder: bool,
+}
+
+#[tauri::command]
+fn restore_and_delete_subject_folder(
+    name: String,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<RestoreCommandResult> {
+    let downloads = app
+        .path()
+        .download_dir()
+        .map_err(|e| AppError::FileNotFound(format!("Downloads folder not found: {e}")))?;
+    let (summary, snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        let was_paused = guard.config.paused;
+        guard.config.paused = true;
+        guard.persist_config()?;
+        let CoreState {
+            config,
+            hash_index,
+            history,
+            ..
+        } = &mut *guard;
+        let summary = mover::restore_and_delete_subject_folder(
+            &name,
+            &downloads,
+            config,
+            hash_index,
+            history,
+        )?;
+        if summary.moved > 0 {
+            guard.persist_runtime()?;
+        } else if !was_paused {
+            guard.config.paused = false;
+            guard.persist_config()?;
+        }
+        guard.sync_tray();
+        (summary, guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    broadcast_state(&app, &snap, &mui);
+    Ok(RestoreCommandResult {
+        snapshot: snap,
+        moved: summary.moved,
+        errors: summary.errors,
+        removed_folder: summary.removed_folder,
+    })
+}
+
+#[tauri::command]
+fn inspect_reverse_all(
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<mover::ReverseAllInfo> {
+    let downloads = app
+        .path()
+        .download_dir()
+        .map_err(|e| AppError::FileNotFound(format!("Downloads folder not found: {e}")))?;
+    let guard = lock_state(&state)?;
+    mover::inspect_reverse_all(&downloads, &guard.config)
+}
+
+#[tauri::command]
+fn reverse_all_moves_to_downloads(
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<RestoreCommandResult> {
+    let downloads = app
+        .path()
+        .download_dir()
+        .map_err(|e| AppError::FileNotFound(format!("Downloads folder not found: {e}")))?;
+    let (summary, snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        let was_paused = guard.config.paused;
+        guard.config.paused = true;
+        guard.persist_config()?;
+        let CoreState {
+            config,
+            hash_index,
+            history,
+            ..
+        } = &mut *guard;
+        let summary =
+            mover::reverse_all_moves_to_downloads(&downloads, config, hash_index, history)?;
+        if summary.moved > 0 {
+            guard.persist_runtime()?;
+        } else if !was_paused {
+            guard.config.paused = false;
+            guard.persist_config()?;
+        }
+        guard.sync_tray();
+        (summary, guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    broadcast_state(&app, &snap, &mui);
+    Ok(RestoreCommandResult {
+        snapshot: snap,
+        moved: summary.moved,
+        errors: summary.errors,
+        removed_folder: summary.removed_folder,
+    })
+}
+
+#[tauri::command]
 fn undo_move(
     entry_id: String,
     app: AppHandle,
@@ -1847,6 +2029,53 @@ fn add_watched_dir(
 }
 
 #[tauri::command]
+fn replace_watched_dir(
+    old_path: String,
+    new_path: String,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    let (snap, mui, watch_err) = {
+        let mut guard = lock_state(&state)?;
+        guard
+            .config
+            .replace_watched_dir(std::path::Path::new(&old_path), std::path::Path::new(&new_path))?;
+        guard.persist_config()?;
+        let err = guard.reload_watcher();
+        (guard.snapshot(&app)?, guard.mascot_ui_state(), err)
+    };
+    if let Some(err) = watch_err {
+        let _ = app.emit("iligpit://error", err);
+    }
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn reset_watched_dirs_to_default(
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    let defaults = app
+        .path()
+        .download_dir()
+        .map(|dl| vec![dl])
+        .unwrap_or_default();
+    let (snap, mui, watch_err) = {
+        let mut guard = lock_state(&state)?;
+        guard.config.reset_watched_dirs(defaults)?;
+        guard.persist_config()?;
+        let err = guard.reload_watcher();
+        (guard.snapshot(&app)?, guard.mascot_ui_state(), err)
+    };
+    if let Some(err) = watch_err {
+        let _ = app.emit("iligpit://error", err);
+    }
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[tauri::command]
 fn remove_watched_dir(
     path: String,
     app: AppHandle,
@@ -1935,6 +2164,7 @@ fn set_autostart(
 fn scan_now(
     auto_continue: Option<bool>,
     continue_pass: Option<bool>,
+    target_dir: Option<String>,
     app: AppHandle,
 ) -> AppResult<ScanProgress> {
     start_background_scan(
@@ -1942,6 +2172,7 @@ fn scan_now(
         "watched",
         auto_continue.unwrap_or(false),
         continue_pass.unwrap_or(false),
+        target_dir,
     )
 }
 
@@ -1956,6 +2187,7 @@ fn rescan_not_sure(
         "not_sure",
         auto_continue.unwrap_or(false),
         continue_pass.unwrap_or(false),
+        None,
     )
 }
 
@@ -2802,6 +3034,11 @@ pub fn run() {
             update_rule,
             delete_rule,
             create_subject_folder,
+            inspect_subject_folder,
+            delete_subject_folder,
+            restore_and_delete_subject_folder,
+            inspect_reverse_all,
+            reverse_all_moves_to_downloads,
             undo_move,
             assign_not_sure_file,
             assign_not_sure_batch,
@@ -2809,6 +3046,8 @@ pub fn run() {
             delete_duplicate_file,
             set_destination_root,
             add_watched_dir,
+            replace_watched_dir,
+            reset_watched_dirs_to_default,
             remove_watched_dir,
             preview_rule_match,
             suggest_keyword,
@@ -2983,5 +3222,32 @@ mod tests {
 
         let remaining = filter_unseen_not_sure(vec![a, b, c.clone()], &seen);
         assert_eq!(remaining, vec![c]);
+    }
+
+    #[test]
+    fn resolve_scan_target_dirs_defaults_all_and_rejects_unwatched_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let downloads = tmp.path().join("Downloads");
+        let desktop = tmp.path().join("Desktop");
+        let outside = tmp.path().join("Outside");
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::create_dir_all(&desktop).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let watched = vec![downloads.clone(), desktop.clone()];
+
+        let (all, all_label) = resolve_scan_target_dirs(&watched, None).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all_label, "All watched folders");
+
+        let (one, one_label) =
+            resolve_scan_target_dirs(&watched, Some(&downloads.to_string_lossy())).unwrap();
+        assert_eq!(one, vec![downloads]);
+        assert_eq!(one_label, "Downloads");
+
+        assert!(matches!(
+            resolve_scan_target_dirs(&watched, Some(&outside.to_string_lossy())),
+            Err(AppError::PathEscape(_))
+        ));
     }
 }

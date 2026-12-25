@@ -339,6 +339,79 @@ impl AppConfig {
         Ok(())
     }
 
+    pub fn replace_watched_dir(&mut self, old_dir: &Path, new_dir: &Path) -> AppResult<PathBuf> {
+        if !new_dir.is_dir() {
+            return Err(AppError::FileNotFound(format!(
+                "Folder does not exist: {}",
+                new_dir.display()
+            )));
+        }
+        let old_canon = fs::canonicalize(old_dir)
+            .map(crate::mover::clean_path)
+            .unwrap_or_else(|_| old_dir.to_path_buf());
+        let Some(pos) = self.watched_dirs.iter().position(|existing| {
+            let ex_canon = fs::canonicalize(existing)
+                .map(crate::mover::clean_path)
+                .unwrap_or_else(|_| existing.clone());
+            ex_canon == old_canon || existing == old_dir
+        }) else {
+            return Err(AppError::FileNotFound(format!(
+                "Folder '{}' is not in watched list",
+                old_dir.display()
+            )));
+        };
+
+        let new_canon = crate::mover::clean_path(
+            fs::canonicalize(new_dir).map_err(|e| AppError::io("canonicalize watched folder", e))?,
+        );
+        if crate::mover::is_protected_system_path(&new_canon) {
+            return Err(AppError::PathEscape(format!(
+                "Refused protected system folder: {}",
+                new_canon.display()
+            )));
+        }
+        if let Ok(dest_canon) = fs::canonicalize(&self.destination_root).map(crate::mover::clean_path)
+            && (new_canon.starts_with(&dest_canon) || dest_canon.starts_with(&new_canon))
+        {
+            return Err(AppError::InvalidFolderName(
+                "Cannot watch the I-Ligpit destination folder or a folder containing it".to_string(),
+            ));
+        }
+        let duplicate_other = self.watched_dirs.iter().enumerate().any(|(idx, existing)| {
+            if idx == pos {
+                return false;
+            }
+            let ex_canon = fs::canonicalize(existing)
+                .map(crate::mover::clean_path)
+                .unwrap_or_else(|_| existing.clone());
+            ex_canon == new_canon
+        });
+        if duplicate_other {
+            return Err(AppError::DuplicateRule(format!(
+                "Already watching '{}'",
+                new_canon.display()
+            )));
+        }
+        self.watched_dirs[pos] = new_canon.clone();
+        Ok(new_canon)
+    }
+
+    pub fn reset_watched_dirs(&mut self, defaults: Vec<PathBuf>) -> AppResult<Vec<PathBuf>> {
+        if defaults.is_empty() {
+            return Err(AppError::FileNotFound(
+                "Default Downloads folder was not found on this PC".to_string(),
+            ));
+        }
+        let prev = std::mem::take(&mut self.watched_dirs);
+        for dir in defaults {
+            if let Err(err) = self.add_watched_dir(&dir) {
+                self.watched_dirs = prev;
+                return Err(err);
+            }
+        }
+        Ok(self.watched_dirs.clone())
+    }
+
     pub fn learn_keyword_for_folder(&mut self, folder: &str, raw_keyword: &str) -> AppResult<bool> {
         let clean_folder = validate_folder_name(folder)?;
         let kw = raw_keyword.trim().to_lowercase();
@@ -708,6 +781,41 @@ mod tests {
         cfg.remove_watched_dir(&valid).unwrap();
         assert!(cfg.watched_dirs.is_empty());
         assert!(matches!(cfg.remove_watched_dir(&valid), Err(AppError::FileNotFound(_))));
+    }
+
+    #[test]
+    fn replace_and_reset_watched_dirs_validate_and_preserve_on_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("Library");
+        let downloads = tmp.path().join("Downloads");
+        let desktop = tmp.path().join("Desktop");
+        let extra = tmp.path().join("Extra");
+        fs::create_dir_all(&dest).unwrap();
+        fs::create_dir_all(&downloads).unwrap();
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&extra).unwrap();
+
+        let mut cfg = AppConfig::with_defaults(vec![downloads.clone(), extra.clone()], dest.clone());
+
+        assert!(cfg.replace_watched_dir(&tmp.path().join("missing"), &desktop).is_err());
+        assert!(cfg.replace_watched_dir(&downloads, Path::new(r"C:\Windows")).is_err());
+        assert!(cfg.replace_watched_dir(&downloads, &dest).is_err());
+        assert!(matches!(
+            cfg.replace_watched_dir(&downloads, &extra),
+            Err(AppError::DuplicateRule(_))
+        ));
+        assert_eq!(cfg.watched_dirs.len(), 2);
+
+        let replaced = cfg.replace_watched_dir(&extra, &desktop).unwrap();
+        assert_eq!(cfg.watched_dirs[1], replaced);
+
+        assert!(cfg.reset_watched_dirs(vec![]).is_err());
+        assert!(cfg.reset_watched_dirs(vec![dest]).is_err());
+        assert_eq!(cfg.watched_dirs.len(), 2);
+
+        let reset = cfg.reset_watched_dirs(vec![downloads.clone()]).unwrap();
+        assert_eq!(reset.len(), 1);
+        assert_eq!(cfg.watched_dirs.len(), 1);
     }
 
     #[test]

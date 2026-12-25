@@ -18,14 +18,18 @@ import {
   IconSearch,
   IconUndo,
 } from "./components/Icons";
+import { playSnappySound } from "./mascot/snappySound";
 import {
   AppErrorPayload,
   AppSnapshot,
   BatchAssignResult,
   formatIpcError,
   HistoryEntry,
+  RestoreCommandResult,
+  ReverseAllInfo,
   RulePreviewResult,
   ScanProgress,
+  SubjectFolderInfo,
   SubjectRule,
 } from "./types";
 import "./App.css";
@@ -158,6 +162,17 @@ const REVIEW_GROUP_PAGE_SIZE = 4;
 const DUP_PAGE_SIZE = 4;
 const GROUP_COLLAPSE_LIMIT = 2;
 const NEW_FOLDER_SENTINEL = "__new_folder__";
+const ALL_WATCHED_SENTINEL = "__all_watched__";
+const ADD_WATCHED_SENTINEL = "__add_watched__";
+const RESET_WATCHED_SENTINEL = "__reset_watched__";
+
+function sameWinPath(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  return (
+    a.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase() ===
+    b.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase()
+  );
+}
 
 interface PageSlice<T> {
   items: T[];
@@ -380,6 +395,8 @@ export default function App() {
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [scanUntilDone, setScanUntilDone] = useState(false);
   const [scanModalHidden, setScanModalHidden] = useState(false);
+  const [selectedScanSource, setSelectedScanSource] = useState<string | null>(null);
+  const [lastScanTarget, setLastScanTarget] = useState<string | null>(null);
   const [postRuleRescanPrompt, setPostRuleRescanPrompt] = useState(false);
 
   const [activitySearch, setActivitySearch] = useState("");
@@ -408,6 +425,10 @@ export default function App() {
 
   const [newFolderName, setNewFolderName] = useState("");
   const [folderError, setFolderError] = useState<string | null>(null);
+  const [folderDeleteTarget, setFolderDeleteTarget] = useState<SubjectFolderInfo | null>(null);
+  const [folderDeleteError, setFolderDeleteError] = useState<string | null>(null);
+  const [reverseAllTarget, setReverseAllTarget] = useState<ReverseAllInfo | null>(null);
+  const [reverseAllError, setReverseAllError] = useState<string | null>(null);
   const [sandboxName, setSandboxName] = useState("");
   const [sandboxResult, setSandboxResult] = useState<RulePreviewResult | null>(null);
   const [draft, setDraft] = useState<RuleDraft>(EMPTY_DRAFT);
@@ -556,13 +577,38 @@ export default function App() {
     return () => window.removeEventListener("keydown", onEsc);
   }, [scanProgress, scanModalHidden]);
 
-  async function handleScanNow(continuePass = false) {
+  const watchedDirsList = snapshot?.config.watched_dirs ?? [];
+  const defaultDownloadDir = snapshot?.default_download_dir ?? null;
+  const defaultWatchedPath =
+    watchedDirsList.find((dir) => sameWinPath(dir, defaultDownloadDir)) ??
+    watchedDirsList[0] ??
+    ALL_WATCHED_SENTINEL;
+  const activeScanSource =
+    selectedScanSource === ALL_WATCHED_SENTINEL
+      ? ALL_WATCHED_SENTINEL
+      : selectedScanSource && watchedDirsList.some((dir) => sameWinPath(dir, selectedScanSource))
+        ? watchedDirsList.find((dir) => sameWinPath(dir, selectedScanSource)) ?? defaultWatchedPath
+        : defaultWatchedPath;
+  const isDefaultWatchedOnly =
+    Boolean(defaultDownloadDir) &&
+    watchedDirsList.length === 1 &&
+    sameWinPath(watchedDirsList[0], defaultDownloadDir);
+
+  async function handleScanNow(continuePass = false, overrideTarget?: string | null) {
     setBannerError(null);
+    const chosenTarget =
+      overrideTarget !== undefined
+        ? overrideTarget
+        : activeScanSource === ALL_WATCHED_SENTINEL
+          ? null
+          : activeScanSource;
+    setLastScanTarget(chosenTarget);
     setScanModalHidden(false);
     try {
       const progress = await invoke<ScanProgress>("scan_now", {
         autoContinue: scanUntilDone,
         continuePass,
+        targetDir: chosenTarget,
       });
       setScanProgress(progress);
     } catch (err) {
@@ -622,6 +668,119 @@ export default function App() {
       await revealItemInDir(path);
     } catch (err) {
       setBannerError(formatIpcError(err));
+    }
+  }
+
+  useEffect(() => {
+    if (!folderDeleteTarget && !reverseAllTarget) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (folderDeleteTarget && !busyId) {
+        setFolderDeleteTarget(null);
+        setFolderDeleteError(null);
+      }
+      if (reverseAllTarget && !busyId) {
+        setReverseAllTarget(null);
+        setReverseAllError(null);
+      }
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, [folderDeleteTarget, reverseAllTarget, busyId]);
+
+  async function handleOpenDeleteFolder(name: string) {
+    setFolderError(null);
+    setFolderDeleteError(null);
+    setBusyId(`inspect-${name}`);
+    try {
+      const info = await invoke<SubjectFolderInfo>("inspect_subject_folder", { name });
+      setFolderDeleteTarget(info);
+    } catch (err) {
+      setFolderError(formatIpcError(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleConfirmDeleteFolderRecycle() {
+    if (!folderDeleteTarget) return;
+    const targetName = folderDeleteTarget.name;
+    setFolderDeleteError(null);
+    setBusyId("delete-folder-recycle");
+    try {
+      const snap = await invoke<AppSnapshot>("delete_subject_folder", { name: targetName });
+      setSnapshot(snap);
+      setFolderDeleteTarget(null);
+      setInfoNotice(`Moved "${targetName}" to Windows Recycle Bin.`);
+    } catch (err) {
+      setFolderDeleteError(formatIpcError(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleConfirmRestoreAndDeleteFolder() {
+    if (!folderDeleteTarget) return;
+    const targetName = folderDeleteTarget.name;
+    setFolderDeleteError(null);
+    setBusyId("delete-folder-restore");
+    try {
+      const res = await invoke<RestoreCommandResult>("restore_and_delete_subject_folder", {
+        name: targetName,
+      });
+      setSnapshot(res.snapshot);
+      if (res.errors.length > 0) {
+        setFolderDeleteError(
+          `Moved ${res.moved} file${res.moved === 1 ? "" : "s"}, but ${res.errors.length} failed: ${res.errors[0]}`,
+        );
+      } else {
+        setFolderDeleteTarget(null);
+        setInfoNotice(
+          `Moved ${res.moved} file${res.moved === 1 ? "" : "s"} from "${targetName}" back to Downloads${res.removed_folder ? " and removed the folder" : ""}. Sorting is paused so they stay in Downloads.`,
+        );
+      }
+    } catch (err) {
+      setFolderDeleteError(formatIpcError(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleOpenReverseAll() {
+    setBannerError(null);
+    setReverseAllError(null);
+    setBusyId("inspect-reverse-all");
+    try {
+      const info = await invoke<ReverseAllInfo>("inspect_reverse_all");
+      setReverseAllTarget(info);
+    } catch (err) {
+      setBannerError(formatIpcError(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleConfirmReverseAll() {
+    if (!reverseAllTarget) return;
+    setReverseAllError(null);
+    setBusyId("reverse-all");
+    try {
+      const res = await invoke<RestoreCommandResult>("reverse_all_moves_to_downloads");
+      setSnapshot(res.snapshot);
+      if (res.errors.length > 0) {
+        setReverseAllError(
+          `Moved ${res.moved} file${res.moved === 1 ? "" : "s"}, but ${res.errors.length} failed: ${res.errors[0]}`,
+        );
+      } else {
+        setReverseAllTarget(null);
+        setInfoNotice(
+          `Moved ${res.moved} file${res.moved === 1 ? "" : "s"} back to Downloads. Sorting is paused until you resume.`,
+        );
+      }
+    } catch (err) {
+      setReverseAllError(formatIpcError(err));
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -871,20 +1030,73 @@ export default function App() {
     }
   }
 
-  async function handleAddWatchedFolder() {
+  async function handleAddWatchedFolder(selectAfter = false) {
     setWatchedError(null);
+    setBannerError(null);
     try {
       const picked = await openDialog({
         directory: true,
         multiple: false,
-        title: "Choose a folder for I-Ligpit to watch",
+        title: "Choose a folder for I-Ligpit to scan and watch",
       });
       if (!picked || typeof picked !== "string") return;
       setBusyId("add-watched");
       const snap = await invoke<AppSnapshot>("add_watched_dir", { path: picked });
       setSnapshot(snap);
+      if (selectAfter) {
+        const added = snap.config.watched_dirs.find((dir) => sameWinPath(dir, picked));
+        setSelectedScanSource(added ?? picked);
+        setInfoNotice(`Scan source added: ${baseName(picked)}`);
+      }
+    } catch (err) {
+      const msg = formatIpcError(err);
+      setWatchedError(msg);
+      if (selectAfter) setBannerError(msg);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleReplaceWatchedFolder(oldPath: string) {
+    setWatchedError(null);
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Choose a replacement folder to watch",
+      });
+      if (!picked || typeof picked !== "string") return;
+      setBusyId(`chg-${oldPath}`);
+      const snap = await invoke<AppSnapshot>("replace_watched_dir", {
+        oldPath,
+        newPath: picked,
+      });
+      setSnapshot(snap);
+      if (sameWinPath(selectedScanSource, oldPath)) {
+        const next = snap.config.watched_dirs.find((dir) => sameWinPath(dir, picked));
+        setSelectedScanSource(next ?? picked);
+      }
+      setInfoNotice(`Changed watched folder to ${baseName(picked)}`);
     } catch (err) {
       setWatchedError(formatIpcError(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleResetWatchedDirs() {
+    setWatchedError(null);
+    setBannerError(null);
+    setBusyId("reset-watched");
+    try {
+      const snap = await invoke<AppSnapshot>("reset_watched_dirs_to_default");
+      setSnapshot(snap);
+      setSelectedScanSource(null);
+      setInfoNotice("Watched folder reset to Downloads (default).");
+    } catch (err) {
+      const msg = formatIpcError(err);
+      setWatchedError(msg);
+      setBannerError(msg);
     } finally {
       setBusyId(null);
     }
@@ -896,6 +1108,9 @@ export default function App() {
     try {
       const snap = await invoke<AppSnapshot>("remove_watched_dir", { path });
       setSnapshot(snap);
+      if (sameWinPath(selectedScanSource, path)) {
+        setSelectedScanSource(null);
+      }
     } catch (err) {
       setWatchedError(formatIpcError(err));
     } finally {
@@ -1161,25 +1376,86 @@ export default function App() {
                 <span>{ruleFormOpen && !draft.id ? "Close form" : "Add rule"}</span>
               </button>
             ) : (
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!snapshot || snapshot.config.paused || isScanning}
-                onClick={() => void (isReviewRescan ? handleRescanNotSure(false) : handleScanNow(false))}
-              >
-                <IconRefresh />
-                <span>
-                  {isScanning
-                    ? scanPaused
-                      ? "Paused"
-                      : isReviewRescan || scanProgress?.kind === "not_sure"
-                        ? "Re-scanning..."
-                        : "Scanning..."
-                    : isReviewRescan
-                      ? "Re-scan"
-                      : "Scan now"}
-                </span>
-              </button>
+              <>
+                {!isReviewRescan && snapshot && (
+                  <>
+                    <label className="sr-only" htmlFor="header-scan-source">
+                      Folder to scan
+                    </label>
+                    <select
+                      id="header-scan-source"
+                      className="select scan-source-select"
+                      disabled={isScanning}
+                      title={
+                        activeScanSource === ALL_WATCHED_SENTINEL
+                          ? watchedDirsList.join("\n")
+                          : activeScanSource
+                      }
+                      value={activeScanSource}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === ADD_WATCHED_SENTINEL) {
+                          void handleAddWatchedFolder(true);
+                          return;
+                        }
+                        if (val === RESET_WATCHED_SENTINEL) {
+                          void handleResetWatchedDirs();
+                          return;
+                        }
+                        setSelectedScanSource(val);
+                      }}
+                    >
+                      {watchedDirsList.map((dir) => {
+                        const isDef = sameWinPath(dir, defaultDownloadDir);
+                        return (
+                          <option key={dir} value={dir}>
+                            {baseName(dir)}
+                            {isDef ? " (default)" : ""}
+                          </option>
+                        );
+                      })}
+                      {watchedDirsList.length > 1 && (
+                        <option value={ALL_WATCHED_SENTINEL}>
+                          All watched ({watchedDirsList.length})
+                        </option>
+                      )}
+                      {watchedDirsList.length === 0 && (
+                        <option value={ALL_WATCHED_SENTINEL}>No folder set</option>
+                      )}
+                      <option value={ADD_WATCHED_SENTINEL}>Add / choose folder…</option>
+                      {defaultDownloadDir && !isDefaultWatchedOnly && (
+                        <option value={RESET_WATCHED_SENTINEL}>Reset to Downloads</option>
+                      )}
+                    </select>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={
+                    !snapshot ||
+                    snapshot.config.paused ||
+                    isScanning ||
+                    (!isReviewRescan && watchedDirsList.length === 0)
+                  }
+                  onClick={() =>
+                    void (isReviewRescan ? handleRescanNotSure(false) : handleScanNow(false))
+                  }
+                >
+                  <IconRefresh />
+                  <span>
+                    {isScanning
+                      ? scanPaused
+                        ? "Paused"
+                        : isReviewRescan || scanProgress?.kind === "not_sure"
+                          ? "Re-scanning..."
+                          : "Scanning..."
+                      : isReviewRescan
+                        ? "Re-scan"
+                        : "Scan now"}
+                  </span>
+                </button>
+              </>
             )}
           </div>
         </header>
@@ -2189,7 +2465,7 @@ export default function App() {
               ) : (
                 <div className="row-list">
                   {snapshot.config.rules.map((rule) => (
-                    <div key={rule.id} className="row">
+                    <div key={rule.id} className={`row ${rule.enabled ? "" : "rule-row-off"}`}>
                       <div className="row-main">
                         <span className="row-filename">
                           {rule.name} — {rule.folder}/
@@ -2206,7 +2482,7 @@ export default function App() {
                       <div className="row-actions">
                         <button
                           type="button"
-                          className={`btn btn-sm ${rule.enabled ? "btn-rule-on" : ""}`}
+                          className={`btn btn-sm ${rule.enabled ? "btn-rule-on" : "btn-rule-off"}`}
                           disabled={busyId === rule.id}
                           aria-pressed={rule.enabled}
                           onClick={() =>
@@ -2258,6 +2534,16 @@ export default function App() {
                       <span key={folder} className="folder-item">
                         <IconFolder />
                         <span>{folder}</span>
+                        <button
+                          type="button"
+                          className="folder-delete-btn"
+                          title={`Delete folder ${folder}`}
+                          aria-label={`Delete folder ${folder}`}
+                          disabled={busyId === `inspect-${folder}`}
+                          onClick={() => void handleOpenDeleteFolder(folder)}
+                        >
+                          <IconClose />
+                        </button>
                       </span>
                     ))
                   )}
@@ -2326,25 +2612,44 @@ export default function App() {
 
               <section className="settings-card">
                 <h2>Watched folders</h2>
+                <span className="field-hint">
+                  Live watching monitors all folders below. Downloads is the default scan source — change it here or in the top bar.
+                </span>
                 {snapshot.config.watched_dirs.length === 0 ? (
                   <span className="field-hint">
-                    No watched folders yet. Add Downloads or Screenshots.
+                    No folders set. Add a folder or reset to Downloads (default).
                   </span>
                 ) : (
                   <div className="settings-path-list">
-                    {snapshot.config.watched_dirs.map((dir) => (
-                      <div key={dir} className="settings-path-item">
-                        <span className="mono-path">{dir}</span>
-                        <button
-                          type="button"
-                          className="btn btn-quiet btn-sm btn-danger"
-                          disabled={busyId === `rm-${dir}`}
-                          onClick={() => void handleRemoveWatchedFolder(dir)}
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    ))}
+                    {snapshot.config.watched_dirs.map((dir) => {
+                      const isDef = sameWinPath(dir, defaultDownloadDir);
+                      return (
+                        <div key={dir} className="settings-path-item">
+                          <div className="settings-path-meta">
+                            <span className="mono-path">{dir}</span>
+                            {isDef && <span className="default-tag">Default</span>}
+                          </div>
+                          <div className="settings-path-actions">
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={busyId === `chg-${dir}`}
+                              onClick={() => void handleReplaceWatchedFolder(dir)}
+                            >
+                              Change
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-quiet btn-sm btn-danger"
+                              disabled={busyId === `rm-${dir}`}
+                              onClick={() => void handleRemoveWatchedFolder(dir)}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
                 <div className="settings-actions">
@@ -2352,10 +2657,20 @@ export default function App() {
                     type="button"
                     className="btn btn-sm"
                     disabled={busyId === "add-watched"}
-                    onClick={() => void handleAddWatchedFolder()}
+                    onClick={() => void handleAddWatchedFolder(true)}
                   >
                     Add folder
                   </button>
+                  {defaultDownloadDir && !isDefaultWatchedOnly && (
+                    <button
+                      type="button"
+                      className="btn btn-quiet btn-sm"
+                      disabled={busyId === "reset-watched"}
+                      onClick={() => void handleResetWatchedDirs()}
+                    >
+                      Reset to Downloads
+                    </button>
+                  )}
                 </div>
                 {watchedError && (
                   <p className="inline-error" role="alert">
@@ -2428,6 +2743,25 @@ export default function App() {
                       }
                     />
                   </label>
+
+                  <div className="settings-divider" aria-hidden="true" />
+
+                  <div className="settings-reverse-row">
+                    <span className="settings-check-copy">
+                      <span className="settings-check-title">Reverse all moves</span>
+                      <span className="field-hint">
+                        Send every file in I-Ligpit Library back to Downloads.
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-warn"
+                      disabled={busyId === "inspect-reverse-all"}
+                      onClick={() => void handleOpenReverseAll()}
+                    >
+                      Move all back to Downloads
+                    </button>
+                  </div>
                 </div>
               </section>
             </div>
@@ -2491,24 +2825,34 @@ export default function App() {
                     />
                   </label>
 
-                  <label className="settings-check-row">
+                  <div className="settings-check-row">
                     <span className="settings-check-copy">
                       <span className="settings-check-title">Sound effects</span>
-                      <span className="field-hint">Soft pop and chime.</span>
+                      <span className="field-hint">Pop and chime on drops and sorted moves.</span>
                     </span>
-                    <input
-                      type="checkbox"
-                      checked={snapshot.config.mascot.sound_enabled}
-                      disabled={busyId === "mascot-sound"}
-                      onChange={(e) =>
-                        void runCommand("mascot-sound", () =>
-                          invoke<AppSnapshot>("set_mascot_settings", {
-                            soundEnabled: e.target.checked,
-                          }),
-                        )
-                      }
-                    />
-                  </label>
+                    <div className="settings-sound-controls">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-quiet"
+                        onClick={() => playSnappySound("sorted", true)}
+                      >
+                        Test sound
+                      </button>
+                      <input
+                        type="checkbox"
+                        aria-label="Enable sound effects"
+                        checked={snapshot.config.mascot.sound_enabled}
+                        disabled={busyId === "mascot-sound"}
+                        onChange={(e) =>
+                          void runCommand("mascot-sound", () =>
+                            invoke<AppSnapshot>("set_mascot_settings", {
+                              soundEnabled: e.target.checked,
+                            }),
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
 
                   <label className="settings-check-row">
                     <span className="settings-check-copy">
@@ -2587,6 +2931,7 @@ export default function App() {
                     </h2>
                   </div>
                   <p className="scan-modal-sub">
+                    {scanProgress.source_label ? `Source: ${scanProgress.source_label} · ` : ""}
                     {scanProgress.active
                       ? scanProgress.total > 0
                         ? `Batch ${scanProgress.batch_number} · ${scanProgress.current} / ${scanProgress.total}${scanProgress.remaining > 0 ? ` (${scanProgress.remaining} left after this batch)` : ""}`
@@ -2695,7 +3040,7 @@ export default function App() {
                         onClick={() =>
                           void (scanProgress.kind === "not_sure"
                             ? handleRescanNotSure(true)
-                            : handleScanNow(true))
+                            : handleScanNow(true, lastScanTarget))
                         }
                       >
                         <IconRefresh />
@@ -2707,6 +3052,181 @@ export default function App() {
                       </button>
                     )}
                   </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {folderDeleteTarget && (
+          <div className="modal-backdrop">
+            <div
+              className="scan-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="delete-folder-title"
+            >
+              <div className="scan-modal-head">
+                <div>
+                  <div className="scan-modal-title-row">
+                    <IconAlert />
+                    <h2 id="delete-folder-title">
+                      {folderDeleteTarget.file_count > 0 || folderDeleteTarget.folder_count > 0
+                        ? `Delete "${folderDeleteTarget.name}"?`
+                        : `Delete empty folder "${folderDeleteTarget.name}"?`}
+                    </h2>
+                  </div>
+                  <p className="scan-modal-sub">
+                    {folderDeleteTarget.file_count > 0 || folderDeleteTarget.folder_count > 0
+                      ? `This folder has ${folderDeleteTarget.file_count} file${folderDeleteTarget.file_count === 1 ? "" : "s"}${folderDeleteTarget.folder_count > 0 ? ` and ${folderDeleteTarget.folder_count} subfolder${folderDeleteTarget.folder_count === 1 ? "" : "s"}` : ""} inside it. Are you sure you want to delete this folder?`
+                      : "This folder is empty and will be moved to the Windows Recycle Bin."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-quiet btn-sm"
+                  aria-label="Close delete folder dialog"
+                  disabled={Boolean(busyId)}
+                  onClick={() => {
+                    setFolderDeleteTarget(null);
+                    setFolderDeleteError(null);
+                  }}
+                >
+                  <IconClose />
+                </button>
+              </div>
+
+              {snapshot?.config.rules.some(
+                (r) => r.folder.toLowerCase() === folderDeleteTarget.name.toLowerCase(),
+              ) && (
+                <div className="modal-warn-box">
+                  A subject rule still points to <strong>{folderDeleteTarget.name}/</strong>. Future
+                  matching files will recreate it unless you edit or delete that rule.
+                </div>
+              )}
+
+              {folderDeleteTarget.file_count > 0 && (
+                <p className="field-hint">
+                  You can move the files safely back to Downloads (sorting pauses automatically so
+                  they stay there) or move the whole folder to the Windows Recycle Bin.
+                </p>
+              )}
+
+              {folderDeleteError && (
+                <p className="inline-error" role="alert">
+                  {folderDeleteError}
+                </p>
+              )}
+
+              <div className="scan-modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={Boolean(busyId)}
+                  onClick={() => {
+                    setFolderDeleteTarget(null);
+                    setFolderDeleteError(null);
+                  }}
+                >
+                  Cancel
+                </button>
+                {folderDeleteTarget.file_count > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-warn"
+                    disabled={Boolean(busyId)}
+                    onClick={() => void handleConfirmRestoreAndDeleteFolder()}
+                  >
+                    {busyId === "delete-folder-restore"
+                      ? "Moving..."
+                      : "Move files to Downloads & delete"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-recycle"
+                  disabled={Boolean(busyId)}
+                  onClick={() => void handleConfirmDeleteFolderRecycle()}
+                >
+                  {busyId === "delete-folder-recycle" ? "Deleting..." : "Move to Recycle Bin"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {reverseAllTarget && (
+          <div className="modal-backdrop">
+            <div
+              className="scan-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="reverse-all-title"
+            >
+              <div className="scan-modal-head">
+                <div>
+                  <div className="scan-modal-title-row">
+                    <IconAlert />
+                    <h2 id="reverse-all-title">Move all files back to Downloads?</h2>
+                  </div>
+                  <p className="scan-modal-sub">
+                    {reverseAllTarget.file_count === 0
+                      ? "There are no files inside your I-Ligpit Library to move back."
+                      : `This will move ${reverseAllTarget.file_count} file${reverseAllTarget.file_count === 1 ? "" : "s"} from I-Ligpit Library back to Downloads.`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-quiet btn-sm"
+                  aria-label="Close reverse all dialog"
+                  disabled={Boolean(busyId)}
+                  onClick={() => {
+                    setReverseAllTarget(null);
+                    setReverseAllError(null);
+                  }}
+                >
+                  <IconClose />
+                </button>
+              </div>
+
+              {reverseAllTarget.file_count > 0 && (
+                <>
+                  <span className="mono-path">{reverseAllTarget.downloads_dir}</span>
+                  <div className="modal-warn-box">
+                    Existing files in Downloads are never overwritten (duplicates get numbered).
+                    Sorting will be paused automatically so files stay in Downloads until you
+                    resume.
+                  </div>
+                </>
+              )}
+
+              {reverseAllError && (
+                <p className="inline-error" role="alert">
+                  {reverseAllError}
+                </p>
+              )}
+
+              <div className="scan-modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={Boolean(busyId)}
+                  onClick={() => {
+                    setReverseAllTarget(null);
+                    setReverseAllError(null);
+                  }}
+                >
+                  {reverseAllTarget.file_count === 0 ? "Close" : "Cancel"}
+                </button>
+                {reverseAllTarget.file_count > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-warn"
+                    disabled={Boolean(busyId)}
+                    onClick={() => void handleConfirmReverseAll()}
+                  >
+                    {busyId === "reverse-all" ? "Moving..." : "Move all back to Downloads"}
+                  </button>
                 )}
               </div>
             </div>
