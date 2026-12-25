@@ -1001,10 +1001,10 @@ fn start_background_scan(
                 let will_extract = needs_content && !is_known_dup;
                 let did_heavy =
                     will_extract && (extractor::is_pdf(&file) || extractor::is_ocr_image(&file));
-                let extracted = if will_extract {
-                    extractor::extract_text_for_file(&file)
+                let extraction = if will_extract {
+                    extractor::extract_text_with_note(&file)
                 } else {
-                    None
+                    extractor::ExtractionResult::default()
                 };
 
                 let mut checkpoint_out = None;
@@ -1030,7 +1030,7 @@ fn start_background_scan(
                                     hash_index,
                                     history,
                                     Some(hash_opt),
-                                    || extracted,
+                                    || extraction,
                                 )
                             } else {
                                 mover::process_watched_prepared_with(
@@ -1039,7 +1039,7 @@ fn start_background_scan(
                                     hash_index,
                                     history,
                                     hash_opt,
-                                    || extracted,
+                                    || extraction,
                                 )
                             };
 
@@ -1218,7 +1218,8 @@ fn run_drop_batch(app: AppHandle, raw_paths: Vec<PathBuf>) {
             }
         }
 
-        let prepared = prepare_drop_batch(&claimed_paths, &rules_snapshot, extractor::extract_text_for_file);
+        let prepared =
+            prepare_drop_batch(&claimed_paths, &rules_snapshot, extractor::extract_text_with_note);
 
         let mut new_entries = Vec::new();
         let mut persist_err = None;
@@ -1233,7 +1234,10 @@ fn run_drop_batch(app: AppHandle, raw_paths: Vec<PathBuf>) {
                         summary.errors.push(err_msg);
                         continue;
                     }
-                    let extracted = item.extracted_text;
+                    let extraction = extractor::ExtractionResult {
+                        text: item.extracted_text,
+                        note: item.extraction_note,
+                    };
                     let CoreState {
                         config,
                         hash_index,
@@ -1246,7 +1250,7 @@ fn run_drop_batch(app: AppHandle, raw_paths: Vec<PathBuf>) {
                         hash_index,
                         history,
                         item.sha256,
-                        || extracted,
+                        || extraction,
                     ) {
                         Ok(Some(entry)) => {
                             summary.processed += 1;
@@ -2713,10 +2717,10 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
             } else {
                 false
             };
-            let extracted = if needs_content && !is_known_dup {
-                extractor::extract_text_for_file(&path)
+            let extraction = if needs_content && !is_known_dup {
+                extractor::extract_text_with_note(&path)
             } else {
-                None
+                extractor::ExtractionResult::default()
             };
 
             let result = {
@@ -2743,7 +2747,7 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                     hash_index,
                     history,
                     hash_opt,
-                    || extracted,
+                    || extraction,
                 ) {
                     Ok(Some(entry)) => {
                         if let Err(err) = guard.persist_runtime() {

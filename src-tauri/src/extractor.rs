@@ -2,10 +2,142 @@ use crate::error::{AppError, AppResult};
 use lopdf::Document;
 use std::fs;
 use std::path::Path;
+#[cfg(windows)]
+use std::time::{Duration, Instant};
 
 pub const MAX_EXTRACT_BYTES: u64 = 25 * 1024 * 1024;
 pub const MAX_PDF_PAGES: usize = 3;
 pub const MAX_EXTRACTED_BYTES: usize = 32 * 1024;
+
+#[cfg(any(windows, test))]
+const MIN_EMBEDDED_IMAGE_DIM: i64 = 64;
+#[cfg(windows)]
+const MAX_PDF_OCR_IMAGES: usize = 4;
+#[cfg(windows)]
+const MAX_PDF_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+#[cfg(windows)]
+const OCR_IMAGE_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(windows)]
+const PDF_OCR_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtractionNote {
+    EncryptedPdf,
+    NoOcrLanguagePack,
+    OcrTimedOut,
+    FileTooLarge,
+    Unreadable,
+}
+
+impl ExtractionNote {
+    pub fn reason_suffix(self) -> &'static str {
+        match self {
+            Self::EncryptedPdf => "encrypted PDF; text unreadable",
+            Self::NoOcrLanguagePack => "no Windows OCR language pack installed",
+            Self::OcrTimedOut => "text extraction timed out",
+            Self::FileTooLarge => "file exceeds 25 MB content inspection limit",
+            Self::Unreadable => "content could not be extracted",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtractionResult {
+    pub text: Option<String>,
+    pub note: Option<ExtractionNote>,
+}
+
+impl From<Option<String>> for ExtractionResult {
+    fn from(text: Option<String>) -> Self {
+        Self { text, note: None }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum ExtractFailure {
+    EncryptedPdf,
+    NoOcrLanguagePack,
+    TimedOut(String),
+    TooLarge(u64),
+    Other(String),
+}
+
+impl ExtractFailure {
+    fn note(&self) -> ExtractionNote {
+        match self {
+            Self::EncryptedPdf => ExtractionNote::EncryptedPdf,
+            Self::NoOcrLanguagePack => ExtractionNote::NoOcrLanguagePack,
+            Self::TimedOut(_) => ExtractionNote::OcrTimedOut,
+            Self::TooLarge(_) => ExtractionNote::FileTooLarge,
+            Self::Other(_) => ExtractionNote::Unreadable,
+        }
+    }
+}
+
+impl From<ExtractFailure> for AppError {
+    fn from(err: ExtractFailure) -> Self {
+        match err {
+            ExtractFailure::EncryptedPdf => {
+                Self::Io("PDF is encrypted (text unreadable)".to_string())
+            }
+            ExtractFailure::NoOcrLanguagePack => {
+                Self::Io("No Windows OCR language pack installed".to_string())
+            }
+            ExtractFailure::TimedOut(msg) | ExtractFailure::Other(msg) => Self::Io(msg),
+            ExtractFailure::TooLarge(limit) => {
+                Self::Io(format!("File exceeds {limit}-byte extraction limit"))
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+macro_rules! winrt_await {
+    ($op_res:expr, $timeout:expr, $context:expr) => {{
+        let op = $op_res.map_err(|e| ExtractFailure::Other(format!("{}: {e}", $context)))?;
+        let deadline = Instant::now() + $timeout;
+        loop {
+            match op.Status() {
+                // AsyncStatus(0) == Started.
+                Ok(status) if status.0 == 0 => {
+                    if Instant::now() >= deadline {
+                        let _ = op.Cancel();
+                        break Err(ExtractFailure::TimedOut(format!(
+                            "{} timed out after {}s",
+                            $context,
+                            $timeout.as_secs()
+                        )));
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(_) => {
+                    break op
+                        .GetResults()
+                        .map_err(|e| ExtractFailure::Other(format!("{}: {e}", $context)));
+                }
+                Err(e) => break Err(ExtractFailure::Other(format!("{}: {e}", $context))),
+            }
+        }
+    }};
+}
+
+#[cfg(any(windows, test))]
+fn select_top_pdf_image_indices(dims: &[(i64, i64)], max_images: usize) -> Vec<usize> {
+    let mut ranked: Vec<(usize, u128)> = dims
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &(w, h))| {
+            if w >= MIN_EMBEDDED_IMAGE_DIM && h >= MIN_EMBEDDED_IMAGE_DIM {
+                Some((idx, (w as u128).saturating_mul(h as u128)))
+            } else {
+                None
+            }
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked.truncate(max_images);
+    ranked.into_iter().map(|(idx, _)| idx).collect()
+}
 
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp"];
 const MIN_OCR_RETRY_ALNUM: usize = 15;
@@ -150,36 +282,52 @@ fn invert_bgra_rgb(pixels: &mut [u8]) {
     }
 }
 
-pub fn extract_pdf_text_from_bytes(bytes: &[u8]) -> AppResult<String> {
-    if bytes.len() as u64 > MAX_EXTRACT_BYTES {
-        return Err(AppError::Io(format!(
-            "PDF exceeds {MAX_EXTRACT_BYTES}-byte extraction limit"
-        )));
+fn extract_pdf_text_from_doc(doc: &mut Document) -> Result<String, ExtractFailure> {
+    if doc.is_encrypted() && doc.decrypt("").is_err() {
+        return Err(ExtractFailure::EncryptedPdf);
     }
-    let doc = Document::load_mem(bytes)
-        .map_err(|e| AppError::Io(format!("Unable to parse PDF text: {e}")))?;
     let pages: Vec<u32> = doc.get_pages().keys().copied().take(MAX_PDF_PAGES).collect();
     if pages.is_empty() {
         return Ok(String::new());
     }
-    let text = doc
-        .extract_text(&pages)
-        .map_err(|e| AppError::Io(format!("Unable to extract PDF text: {e}")))?;
+    let text = doc.extract_text(&pages).map_err(|e| match e {
+        lopdf::Error::Decryption(_) => ExtractFailure::EncryptedPdf,
+        other => ExtractFailure::Other(format!("Unable to extract PDF text: {other}")),
+    })?;
     Ok(truncate_utf8(
         normalize_extracted_text(&text),
         MAX_EXTRACTED_BYTES,
     ))
 }
 
-pub fn extract_pdf_text(path: &Path) -> AppResult<String> {
-    let meta = fs::metadata(path).map_err(|e| AppError::io("inspect PDF size", e))?;
-    if meta.len() > MAX_EXTRACT_BYTES {
-        return Err(AppError::Io(format!(
-            "PDF exceeds {MAX_EXTRACT_BYTES}-byte extraction limit"
-        )));
+fn load_pdf_doc_from_bytes(bytes: &[u8]) -> Result<Document, ExtractFailure> {
+    if bytes.len() as u64 > MAX_EXTRACT_BYTES {
+        return Err(ExtractFailure::TooLarge(MAX_EXTRACT_BYTES));
     }
-    let bytes = fs::read(path).map_err(|e| AppError::io("read PDF bytes", e))?;
-    let lopdf_res = extract_pdf_text_from_bytes(&bytes);
+    Document::load_mem(bytes).map_err(|e| match e {
+        lopdf::Error::Decryption(_) => ExtractFailure::EncryptedPdf,
+        other => ExtractFailure::Other(format!("Unable to parse PDF text: {other}")),
+    })
+}
+
+pub fn extract_pdf_text_from_bytes(bytes: &[u8]) -> AppResult<String> {
+    let mut doc = load_pdf_doc_from_bytes(bytes)?;
+    Ok(extract_pdf_text_from_doc(&mut doc)?)
+}
+
+fn extract_pdf_text_inner(path: &Path) -> Result<String, ExtractFailure> {
+    let meta = fs::metadata(path)
+        .map_err(|e| ExtractFailure::Other(format!("inspect PDF size: {e}")))?;
+    if meta.len() > MAX_EXTRACT_BYTES {
+        return Err(ExtractFailure::TooLarge(MAX_EXTRACT_BYTES));
+    }
+    let bytes =
+        fs::read(path).map_err(|e| ExtractFailure::Other(format!("read PDF bytes: {e}")))?;
+    let mut doc = load_pdf_doc_from_bytes(&bytes)?;
+    let lopdf_res = extract_pdf_text_from_doc(&mut doc);
+    if matches!(lopdf_res, Err(ExtractFailure::EncryptedPdf)) {
+        return lopdf_res;
+    }
     if let Ok(ref text) = lopdf_res
         && count_alnum(text) >= MIN_PDF_TEXT_ALNUM
     {
@@ -188,38 +336,50 @@ pub fn extract_pdf_text(path: &Path) -> AppResult<String> {
 
     #[cfg(windows)]
     {
-        if let Ok(ref bytes_doc) = Document::load_mem(&bytes)
-            && let Ok(ocr_text) = ocr_pdf_embedded_images(bytes_doc)
-        {
-            let best_lopdf = lopdf_res.as_ref().map(|t| count_alnum(t)).unwrap_or(0);
-            if count_alnum(&ocr_text) > best_lopdf {
-                return Ok(ocr_text);
+        match ocr_pdf_embedded_images(&doc) {
+            Ok(ocr_text) => {
+                let best_lopdf = lopdf_res.as_ref().map(|t| count_alnum(t)).unwrap_or(0);
+                if count_alnum(&ocr_text) > best_lopdf {
+                    return Ok(ocr_text);
+                }
             }
+            Err(err @ (ExtractFailure::NoOcrLanguagePack | ExtractFailure::TimedOut(_))) => {
+                if lopdf_res
+                    .as_ref()
+                    .map(|t| t.trim().is_empty())
+                    .unwrap_or(true)
+                {
+                    return Err(err);
+                }
+            }
+            Err(_) => {}
         }
     }
 
     lopdf_res
 }
 
+pub fn extract_pdf_text(path: &Path) -> AppResult<String> {
+    Ok(extract_pdf_text_inner(path)?)
+}
+
 #[cfg(windows)]
-fn create_ocr_engine() -> AppResult<windows::Media::Ocr::OcrEngine> {
+fn create_ocr_engine() -> Result<windows::Media::Ocr::OcrEngine, ExtractFailure> {
     use windows::Media::Ocr::OcrEngine;
 
     match OcrEngine::TryCreateFromUserProfileLanguages() {
         Ok(e) => Ok(e),
         Err(_) => {
             let langs = OcrEngine::AvailableRecognizerLanguages()
-                .map_err(|e| AppError::Io(format!("Windows OCR unavailable: {e}")))?;
+                .map_err(|e| ExtractFailure::Other(format!("Windows OCR unavailable: {e}")))?;
             if langs.Size().unwrap_or(0) == 0 {
-                return Err(AppError::Io(
-                    "No Windows OCR language pack installed".to_string(),
-                ));
+                return Err(ExtractFailure::NoOcrLanguagePack);
             }
             let first = langs
                 .GetAt(0)
-                .map_err(|e| AppError::Io(format!("Read OCR language pack: {e}")))?;
+                .map_err(|e| ExtractFailure::Other(format!("Read OCR language pack: {e}")))?;
             OcrEngine::TryCreateFromLanguage(&first)
-                .map_err(|e| AppError::Io(format!("Create Windows OCR engine: {e}")))
+                .map_err(|e| ExtractFailure::Other(format!("Create Windows OCR engine: {e}")))
         }
     }
 }
@@ -230,29 +390,27 @@ fn recognize_bgra_pixels(
     width: u32,
     height: u32,
     pixels: &[u8],
-) -> AppResult<String> {
+    timeout: Duration,
+) -> Result<String, ExtractFailure> {
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
     use windows::Storage::Streams::DataWriter;
 
     let writer = DataWriter::new()
-        .map_err(|e| AppError::Io(format!("Create OCR pixel buffer writer: {e}")))?;
+        .map_err(|e| ExtractFailure::Other(format!("Create OCR pixel buffer writer: {e}")))?;
     writer
         .WriteBytes(pixels)
-        .map_err(|e| AppError::Io(format!("Write OCR pixel bytes: {e}")))?;
+        .map_err(|e| ExtractFailure::Other(format!("Write OCR pixel bytes: {e}")))?;
     let buffer = writer
         .DetachBuffer()
-        .map_err(|e| AppError::Io(format!("Detach OCR pixel buffer: {e}")))?;
+        .map_err(|e| ExtractFailure::Other(format!("Detach OCR pixel buffer: {e}")))?;
     let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
         &buffer,
         BitmapPixelFormat::Bgra8,
         width as i32,
         height as i32,
     )
-    .map_err(|e| AppError::Io(format!("Create bitmap for OCR: {e}")))?;
-    let result = engine
-        .RecognizeAsync(&bitmap)
-        .and_then(|op| op.join())
-        .map_err(|e| AppError::Io(format!("Run Windows OCR: {e}")));
+    .map_err(|e| ExtractFailure::Other(format!("Create bitmap for OCR: {e}")))?;
+    let result = winrt_await!(engine.RecognizeAsync(&bitmap), timeout, "Run Windows OCR");
     let _ = bitmap.Close();
     let _ = writer.Close();
     let result = result?;
@@ -277,7 +435,7 @@ fn recognize_bgra_pixels(
     result
         .Text()
         .map(|t| t.to_string())
-        .map_err(|e| AppError::Io(format!("Read OCR text: {e}")))
+        .map_err(|e| ExtractFailure::Other(format!("Read OCR text: {e}")))
 }
 
 #[cfg(windows)]
@@ -285,15 +443,31 @@ fn ocr_image_stream(
     stream: &windows::Storage::Streams::IRandomAccessStream,
     engine: &windows::Media::Ocr::OcrEngine,
     max_dim: u32,
-) -> AppResult<String> {
+    timeout: Duration,
+) -> Result<String, ExtractFailure> {
     use windows::Graphics::Imaging::{
         BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode,
         ExifOrientationMode,
     };
 
-    let decoder = BitmapDecoder::CreateAsync(stream)
-        .and_then(|op| op.join())
-        .map_err(|e| AppError::Io(format!("Decode image for OCR: {e}")))?;
+    let deadline = Instant::now() + timeout;
+    let remaining_or_timeout = || {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| {
+                ExtractFailure::TimedOut(format!(
+                    "Image OCR timed out after {}s",
+                    timeout.as_secs()
+                ))
+            })
+    };
+
+    let decoder = winrt_await!(
+        BitmapDecoder::CreateAsync(stream),
+        remaining_or_timeout()?,
+        "Decode image for OCR"
+    )?;
     let raw_w = decoder
         .OrientedPixelWidth()
         .or_else(|_| decoder.PixelWidth())
@@ -303,41 +477,42 @@ fn ocr_image_stream(
         .or_else(|_| decoder.PixelHeight())
         .unwrap_or(0);
     let Some((target_w, target_h)) = compute_ocr_dimensions(raw_w, raw_h, max_dim) else {
-        return Err(AppError::Io(format!(
+        return Err(ExtractFailure::Other(format!(
             "Image dimensions ({raw_w}x{raw_h}) outside OCR limits"
         )));
     };
 
     let transform = BitmapTransform::new()
-        .map_err(|e| AppError::Io(format!("Create bitmap transform for OCR: {e}")))?;
+        .map_err(|e| ExtractFailure::Other(format!("Create bitmap transform for OCR: {e}")))?;
     if target_w != raw_w || target_h != raw_h {
         transform
             .SetScaledWidth(target_w)
-            .map_err(|e| AppError::Io(format!("Scale OCR width: {e}")))?;
+            .map_err(|e| ExtractFailure::Other(format!("Scale OCR width: {e}")))?;
         transform
             .SetScaledHeight(target_h)
-            .map_err(|e| AppError::Io(format!("Scale OCR height: {e}")))?;
+            .map_err(|e| ExtractFailure::Other(format!("Scale OCR height: {e}")))?;
     }
 
-    let provider = decoder
-        .GetPixelDataTransformedAsync(
+    let provider = winrt_await!(
+        decoder.GetPixelDataTransformedAsync(
             BitmapPixelFormat::Bgra8,
             BitmapAlphaMode::Premultiplied,
             &transform,
             ExifOrientationMode::RespectExifOrientation,
             ColorManagementMode::DoNotColorManage,
-        )
-        .and_then(|op| op.join())
-        .map_err(|e| AppError::Io(format!("Extract bitmap pixels for OCR: {e}")))?;
+        ),
+        remaining_or_timeout()?,
+        "Extract bitmap pixels for OCR"
+    )?;
     let raw_pixels = provider
         .DetachPixelData()
-        .map_err(|e| AppError::Io(format!("Read bitmap pixels for OCR: {e}")))?;
+        .map_err(|e| ExtractFailure::Other(format!("Read bitmap pixels for OCR: {e}")))?;
     let expected_len = (target_w as usize)
         .saturating_mul(target_h as usize)
         .saturating_mul(4);
     let mut pixels: Vec<u8> = raw_pixels[..].to_vec();
     if pixels.len() < expected_len {
-        return Err(AppError::Io(
+        return Err(ExtractFailure::Other(
             "Decoded image pixel buffer shorter than expected".to_string(),
         ));
     }
@@ -347,10 +522,18 @@ fn ocr_image_stream(
         invert_bgra_rgb(&mut pixels);
     }
 
-    let first = recognize_bgra_pixels(engine, target_w, target_h, &pixels)?;
-    let best = if count_alnum(&first) < MIN_OCR_RETRY_ALNUM {
+    let first = recognize_bgra_pixels(
+        engine,
+        target_w,
+        target_h,
+        &pixels,
+        remaining_or_timeout()?,
+    )?;
+    let best = if count_alnum(&first) < MIN_OCR_RETRY_ALNUM
+        && let Ok(rem) = remaining_or_timeout()
+    {
         invert_bgra_rgb(&mut pixels);
-        if let Ok(alt) = recognize_bgra_pixels(engine, target_w, target_h, &pixels)
+        if let Ok(alt) = recognize_bgra_pixels(engine, target_w, target_h, &pixels, rem)
             && count_alnum(&alt) > count_alnum(&first)
         {
             alt
@@ -368,36 +551,45 @@ fn ocr_image_stream(
 }
 
 #[cfg(windows)]
-const MAX_PDF_IMAGE_BYTES: usize = 32 * 1024 * 1024;
-#[cfg(windows)]
-const MIN_EMBEDDED_IMAGE_DIM: i64 = 64;
-
-#[cfg(windows)]
 fn ocr_encoded_image_bytes(
     bytes: &[u8],
     engine: &windows::Media::Ocr::OcrEngine,
     max_dim: u32,
-) -> AppResult<String> {
+    timeout: Duration,
+) -> Result<String, ExtractFailure> {
     use windows::Storage::Streams::{DataWriter, IRandomAccessStream, InMemoryRandomAccessStream};
     use windows::core::Interface;
 
+    let deadline = Instant::now() + timeout;
+    let remaining_or_timeout = || {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| {
+                ExtractFailure::TimedOut(format!(
+                    "Embedded image OCR timed out after {}s",
+                    timeout.as_secs()
+                ))
+            })
+    };
+
     let stream = InMemoryRandomAccessStream::new()
-        .map_err(|e| AppError::Io(format!("Create in-memory image stream: {e}")))?;
+        .map_err(|e| ExtractFailure::Other(format!("Create in-memory image stream: {e}")))?;
     let writer = DataWriter::CreateDataWriter(&stream)
-        .map_err(|e| AppError::Io(format!("Create image stream writer: {e}")))?;
+        .map_err(|e| ExtractFailure::Other(format!("Create image stream writer: {e}")))?;
     writer
         .WriteBytes(bytes)
-        .map_err(|e| AppError::Io(format!("Write embedded image bytes: {e}")))?;
-    let _ = writer.StoreAsync().and_then(|op| op.join());
-    let _ = writer.FlushAsync().and_then(|op| op.join());
+        .map_err(|e| ExtractFailure::Other(format!("Write embedded image bytes: {e}")))?;
+    winrt_await!(writer.StoreAsync(), remaining_or_timeout()?, "Write OCR stream")?;
+    winrt_await!(writer.FlushAsync(), remaining_or_timeout()?, "Flush OCR stream")?;
     let _ = writer.DetachStream();
     let _ = writer.Close();
     let _ = stream.Seek(0);
 
     let text = stream
         .cast::<IRandomAccessStream>()
-        .map_err(|e| AppError::Io(format!("Cast image stream: {e}")))
-        .and_then(|ras| ocr_image_stream(&ras, engine, max_dim));
+        .map_err(|e| ExtractFailure::Other(format!("Cast image stream: {e}")))
+        .and_then(|ras| ocr_image_stream(&ras, engine, max_dim, remaining_or_timeout()?));
     let _ = stream.Close();
     text
 }
@@ -430,69 +622,91 @@ fn raw_pdf_pixels_to_bgra(
 }
 
 #[cfg(windows)]
-fn ocr_pdf_embedded_images(doc: &Document) -> AppResult<String> {
+fn ocr_pdf_embedded_images(doc: &Document) -> Result<String, ExtractFailure> {
     use windows::Media::Ocr::OcrEngine;
 
     let engine = create_ocr_engine()?;
     let max_dim = OcrEngine::MaxImageDimension().unwrap_or(4096);
-    let page_ids: Vec<lopdf::ObjectId> = doc.get_pages().values().copied().take(MAX_PDF_PAGES).collect();
-    let mut combined = String::new();
-
+    let page_ids: Vec<lopdf::ObjectId> =
+        doc.get_pages().values().copied().take(MAX_PDF_PAGES).collect();
+    let mut all_images = Vec::new();
     for page_id in page_ids {
-        let Ok(images) = doc.get_page_images(page_id) else {
-            continue;
+        if let Ok(images) = doc.get_page_images(page_id) {
+            all_images.extend(images);
+        }
+    }
+    let dims: Vec<(i64, i64)> = all_images.iter().map(|img| (img.width, img.height)).collect();
+    let selected_indices = select_top_pdf_image_indices(&dims, MAX_PDF_OCR_IMAGES);
+
+    let pdf_deadline = Instant::now() + PDF_OCR_TIMEOUT;
+    let mut combined = String::new();
+    let mut saw_timeout = false;
+
+    for idx in selected_indices {
+        let Some(remaining) = pdf_deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+        else {
+            saw_timeout = true;
+            break;
         };
-        for img in images {
-            if img.width < MIN_EMBEDDED_IMAGE_DIM || img.height < MIN_EMBEDDED_IMAGE_DIM {
-                continue;
+        let img = &all_images[idx];
+        let img_budget = remaining.min(OCR_IMAGE_TIMEOUT);
+        let filters = img.filters.as_deref().unwrap_or(&[]);
+        let page_text = if filters.iter().any(|f| f == "DCTDecode" || f == "JPXDecode") {
+            match ocr_encoded_image_bytes(img.content, &engine, max_dim, img_budget) {
+                Ok(text) => Some(text),
+                Err(ExtractFailure::TimedOut(_)) => {
+                    saw_timeout = true;
+                    None
+                }
+                Err(_) => None,
             }
-            let filters = img.filters.as_deref().unwrap_or(&[]);
-            let page_text = if filters
-                .iter()
-                .any(|f| f == "DCTDecode" || f == "JPXDecode")
+        } else if (filters.is_empty() || filters.iter().all(|f| f == "FlateDecode"))
+            && img.bits_per_component.unwrap_or(8) == 8
+            && (img.width as u32) <= max_dim
+            && (img.height as u32) <= max_dim
+        {
+            let decompressed = if filters.is_empty() {
+                Some(img.content.to_vec())
+            } else {
+                doc.get_object(img.id)
+                    .ok()
+                    .and_then(|o| o.as_stream().ok())
+                    .and_then(|s| s.decompressed_content_with_limit(MAX_PDF_IMAGE_BYTES).ok())
+            };
+            if let Some(raw) = decompressed
+                && let Some(mut bgra) = raw_pdf_pixels_to_bgra(
+                    &raw,
+                    img.width as usize,
+                    img.height as usize,
+                    img.color_space.as_deref(),
+                )
             {
-                ocr_encoded_image_bytes(img.content, &engine, max_dim).ok()
-            } else if (filters.is_empty() || filters.iter().all(|f| f == "FlateDecode"))
-                && img.bits_per_component.unwrap_or(8) == 8
-                && (img.width as u32) <= max_dim
-                && (img.height as u32) <= max_dim
-            {
-                let decompressed = if filters.is_empty() {
-                    Some(img.content.to_vec())
-                } else {
-                    doc.get_object(img.id)
-                        .ok()
-                        .and_then(|o| o.as_stream().ok())
-                        .and_then(|s| s.decompressed_content_with_limit(MAX_PDF_IMAGE_BYTES).ok())
-                };
-                decompressed
-                    .and_then(|raw| {
-                        raw_pdf_pixels_to_bgra(
-                            &raw,
-                            img.width as usize,
-                            img.height as usize,
-                            img.color_space.as_deref(),
-                        )
-                    })
-                    .and_then(|mut bgra| {
-                        let avg_luma = prepare_bgra_pixels(&mut bgra);
-                        if avg_luma < DARK_IMAGE_LUMA_THRESHOLD {
-                            invert_bgra_rgb(&mut bgra);
-                        }
-                        let first = recognize_bgra_pixels(
-                            &engine,
-                            img.width as u32,
-                            img.height as u32,
-                            &bgra,
-                        )
-                        .ok()?;
-                        let best = if count_alnum(&first) < MIN_OCR_RETRY_ALNUM {
+                let avg_luma = prepare_bgra_pixels(&mut bgra);
+                if avg_luma < DARK_IMAGE_LUMA_THRESHOLD {
+                    invert_bgra_rgb(&mut bgra);
+                }
+                match recognize_bgra_pixels(
+                    &engine,
+                    img.width as u32,
+                    img.height as u32,
+                    &bgra,
+                    img_budget,
+                ) {
+                    Ok(first) => {
+                        let best = if count_alnum(&first) < MIN_OCR_RETRY_ALNUM
+                            && let Some(retry_rem) =
+                                pdf_deadline.checked_duration_since(Instant::now())
+                            && !retry_rem.is_zero()
+                        {
                             invert_bgra_rgb(&mut bgra);
                             match recognize_bgra_pixels(
                                 &engine,
                                 img.width as u32,
                                 img.height as u32,
                                 &bgra,
+                                retry_rem.min(OCR_IMAGE_TIMEOUT),
                             ) {
                                 Ok(alt) if count_alnum(&alt) > count_alnum(&first) => alt,
                                 _ => first,
@@ -501,61 +715,104 @@ fn ocr_pdf_embedded_images(doc: &Document) -> AppResult<String> {
                             first
                         };
                         Some(normalize_extracted_text(&best))
-                    })
+                    }
+                    Err(ExtractFailure::TimedOut(_)) => {
+                        saw_timeout = true;
+                        None
+                    }
+                    Err(_) => None,
+                }
             } else {
                 None
-            };
+            }
+        } else {
+            None
+        };
 
-            if let Some(text) = page_text
-                && !text.trim().is_empty()
-            {
-                if !combined.is_empty() {
-                    combined.push('\n');
-                }
-                combined.push_str(&text);
-                if combined.len() >= MAX_EXTRACTED_BYTES {
-                    return Ok(truncate_utf8(combined, MAX_EXTRACTED_BYTES));
-                }
+        if let Some(text) = page_text
+            && !text.trim().is_empty()
+        {
+            if !combined.is_empty() {
+                combined.push('\n');
+            }
+            combined.push_str(&text);
+            if combined.len() >= MAX_EXTRACTED_BYTES {
+                return Ok(truncate_utf8(combined, MAX_EXTRACTED_BYTES));
             }
         }
+    }
+
+    if combined.trim().is_empty() && saw_timeout {
+        return Err(ExtractFailure::TimedOut(format!(
+            "PDF OCR timed out after {}s",
+            PDF_OCR_TIMEOUT.as_secs()
+        )));
     }
 
     Ok(truncate_utf8(combined, MAX_EXTRACTED_BYTES))
 }
 
 #[cfg(windows)]
-pub fn ocr_image_file(path: &Path) -> AppResult<String> {
+fn ocr_image_file_inner(path: &Path) -> Result<String, ExtractFailure> {
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::{FileAccessMode, StorageFile};
     use windows::Storage::Streams::IRandomAccessStream;
     use windows::core::{HSTRING, Interface};
 
-    let meta = fs::metadata(path).map_err(|e| AppError::io("inspect image size", e))?;
+    let meta = fs::metadata(path)
+        .map_err(|e| ExtractFailure::Other(format!("inspect image size: {e}")))?;
     if meta.len() > MAX_EXTRACT_BYTES {
-        return Err(AppError::Io(format!(
-            "Image exceeds {MAX_EXTRACT_BYTES}-byte OCR limit"
-        )));
+        return Err(ExtractFailure::TooLarge(MAX_EXTRACT_BYTES));
     }
+
+    let deadline = Instant::now() + OCR_IMAGE_TIMEOUT;
+    let remaining_or_timeout = || {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| {
+                ExtractFailure::TimedOut(format!(
+                    "Image OCR timed out after {}s",
+                    OCR_IMAGE_TIMEOUT.as_secs()
+                ))
+            })
+    };
 
     let engine = create_ocr_engine()?;
     let max_dim = OcrEngine::MaxImageDimension().unwrap_or(4096);
     let normalized = crate::mover::clean_path(
-        fs::canonicalize(path).map_err(|e| AppError::io("canonicalize image path", e))?,
+        fs::canonicalize(path)
+            .map_err(|e| ExtractFailure::Other(format!("canonicalize image path: {e}")))?,
     );
     let hpath = HSTRING::from(normalized.as_os_str());
-    let file = StorageFile::GetFileFromPathAsync(&hpath)
-        .and_then(|op| op.join())
-        .map_err(|e| AppError::Io(format!("Open image for OCR: {e}")))?;
-    let stream = file
-        .OpenAsync(FileAccessMode::Read)
-        .and_then(|op| op.join())
-        .map_err(|e| AppError::Io(format!("Open image stream for OCR: {e}")))?;
+    let file = winrt_await!(
+        StorageFile::GetFileFromPathAsync(&hpath),
+        remaining_or_timeout()?,
+        "Open image for OCR"
+    )?;
+    let stream = winrt_await!(
+        file.OpenAsync(FileAccessMode::Read),
+        remaining_or_timeout()?,
+        "Open image stream for OCR"
+    )?;
     let ras: IRandomAccessStream = stream
         .cast()
-        .map_err(|e| AppError::Io(format!("Prepare image stream for OCR: {e}")))?;
-    let text = ocr_image_stream(&ras, &engine, max_dim);
+        .map_err(|e| ExtractFailure::Other(format!("Prepare image stream for OCR: {e}")))?;
+    let text = ocr_image_stream(&ras, &engine, max_dim, remaining_or_timeout()?);
     let _ = stream.Close();
     text
+}
+
+#[cfg(windows)]
+pub fn ocr_image_file(path: &Path) -> AppResult<String> {
+    Ok(ocr_image_file_inner(path)?)
+}
+
+#[cfg(not(windows))]
+fn ocr_image_file_inner(_path: &Path) -> Result<String, ExtractFailure> {
+    Err(ExtractFailure::Other(
+        "Native OCR is supported on Windows 10/11 only".to_string(),
+    ))
 }
 
 #[cfg(not(windows))]
@@ -565,20 +822,29 @@ pub fn ocr_image_file(_path: &Path) -> AppResult<String> {
     ))
 }
 
-pub fn extract_text_for_file(path: &Path) -> Option<String> {
-    let raw = if is_pdf(path) {
-        extract_pdf_text(path).ok()?
+pub fn extract_text_with_note(path: &Path) -> ExtractionResult {
+    let res = if is_pdf(path) {
+        extract_pdf_text_inner(path)
     } else if is_ocr_image(path) {
-        ocr_image_file(path).ok()?
+        ocr_image_file_inner(path)
     } else {
-        return None;
+        return ExtractionResult::default();
     };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(raw)
+    match res {
+        Ok(raw) if !raw.trim().is_empty() => ExtractionResult {
+            text: Some(raw),
+            note: None,
+        },
+        Ok(_) => ExtractionResult::default(),
+        Err(err) => ExtractionResult {
+            text: None,
+            note: Some(err.note()),
+        },
     }
+}
+
+pub fn extract_text_for_file(path: &Path) -> Option<String> {
+    extract_text_with_note(path).text
 }
 
 #[cfg(test)]
@@ -883,5 +1149,65 @@ mod tests {
                 || pdf_ocr.to_lowercase().contains("normalization"),
             "scanned PDF OCR fallback missed text: {pdf_ocr:?}"
         );
+    }
+
+    #[test]
+    fn select_top_pdf_image_indices_prefers_largest_and_filters_small_icons() {
+        let dims = vec![
+            (32, 32),     // ignored (< 64)
+            (100, 100),   // 10k
+            (1200, 900),  // 1.08M (rank 2)
+            (64, 63),     // ignored (< 64)
+            (2000, 1000), // 2.0M (rank 1)
+            (300, 300),   // 90k
+            (800, 600),   // 480k (rank 3)
+            (500, 500),   // 250k (rank 4)
+        ];
+        assert_eq!(select_top_pdf_image_indices(&dims, 4), vec![4, 2, 6, 7]);
+    }
+
+    #[test]
+    fn encrypted_pdf_reports_encrypted_note_without_panicking() {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let encrypt_id = doc.add_object(dictionary! {
+            "Filter" => "Standard",
+            "V" => 2,
+            "R" => 3,
+            "Length" => 128,
+            "P" => -4,
+            "O" => lopdf::Object::string_literal("ownersecret"),
+            "U" => lopdf::Object::string_literal("usersecret"),
+        });
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        doc.trailer.set("Encrypt", encrypt_id);
+
+        let tmp = tempdir().unwrap();
+        let pdf_path = tmp.path().join("locked.pdf");
+        let mut pdf_bytes = Vec::new();
+        doc.save_to(&mut pdf_bytes).unwrap();
+        fs::write(&pdf_path, pdf_bytes).unwrap();
+
+        let res = extract_text_with_note(&pdf_path);
+        assert_eq!(res.text, None);
+        assert_eq!(res.note, Some(ExtractionNote::EncryptedPdf));
+        assert!(extract_pdf_text(&pdf_path).is_err());
     }
 }

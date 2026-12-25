@@ -7,6 +7,7 @@ use crate::config::{
 pub use crate::config::{clean_path, normalized_path_key};
 use crate::duplicates::{sha256_file_bounded, HashIndex, MAX_HASH_BYTES};
 use crate::error::{AppError, AppResult};
+use crate::extractor::{ExtractionNote, ExtractionResult};
 use crate::history::{ActionStatus, HistoryEntry, HistoryStore};
 use crate::watcher::{is_lock_error, should_ignore_file};
 use serde::Serialize;
@@ -217,16 +218,18 @@ pub struct PreparedDropItem {
     pub src: PathBuf,
     pub sha256: Option<String>,
     pub extracted_text: Option<String>,
+    pub extraction_note: Option<ExtractionNote>,
     pub error: Option<String>,
 }
 
-pub fn prepare_drop_batch<F>(
+pub fn prepare_drop_batch<F, R>(
     paths: &[PathBuf],
     rules: &[crate::config::SubjectRule],
     extract_fn: F,
 ) -> Vec<PreparedDropItem>
 where
-    F: Fn(&Path) -> Option<String> + Sync,
+    F: Fn(&Path) -> R + Sync,
+    R: Into<ExtractionResult>,
 {
     let mut results: Vec<Option<PreparedDropItem>> = (0..paths.len()).map(|_| None).collect();
     let chunks: Vec<(usize, &PathBuf)> = paths.iter().enumerate().collect();
@@ -249,23 +252,25 @@ where
                                         src: path_ref.to_path_buf(),
                                         sha256: None,
                                         extracted_text: None,
+                                        extraction_note: None,
                                         error: Some(err.to_string()),
                                     },
                                 );
                             }
                         };
                         let needs_content = needs_content_extraction(path_ref, rules);
-                        let extracted = if needs_content {
-                            extract_ref(path_ref)
+                        let extraction: ExtractionResult = if needs_content {
+                            extract_ref(path_ref).into()
                         } else {
-                            None
+                            ExtractionResult::default()
                         };
                         (
                             idx_val,
                             PreparedDropItem {
                                 src: path_ref.to_path_buf(),
                                 sha256: hash,
-                                extracted_text: extracted,
+                                extracted_text: extraction.text,
+                                extraction_note: extraction.note,
                                 error: None,
                             },
                         )
@@ -460,7 +465,7 @@ pub fn process_file(
     process_file_with(src, config, hash_index, history, || owned_extra)
 }
 
-pub fn process_file_with<F>(
+pub fn process_file_with<F, R>(
     src: &Path,
     config: &AppConfig,
     hash_index: &mut HashIndex,
@@ -468,12 +473,13 @@ pub fn process_file_with<F>(
     extract_text: F,
 ) -> AppResult<Option<HistoryEntry>>
 where
-    F: FnOnce() -> Option<String>,
+    F: FnOnce() -> R,
+    R: Into<ExtractionResult>,
 {
     process_file_inner(src, config, hash_index, history, false, None, extract_text)
 }
 
-pub fn process_watched_prepared_with<F>(
+pub fn process_watched_prepared_with<F, R>(
     src: &Path,
     config: &AppConfig,
     hash_index: &mut HashIndex,
@@ -482,7 +488,8 @@ pub fn process_watched_prepared_with<F>(
     extract_text: F,
 ) -> AppResult<Option<HistoryEntry>>
 where
-    F: FnOnce() -> Option<String>,
+    F: FnOnce() -> R,
+    R: Into<ExtractionResult>,
 {
     process_file_inner(
         src,
@@ -495,7 +502,7 @@ where
     )
 }
 
-pub fn process_dropped_file_with<F>(
+pub fn process_dropped_file_with<F, R>(
     src: &Path,
     config: &AppConfig,
     hash_index: &mut HashIndex,
@@ -504,7 +511,8 @@ pub fn process_dropped_file_with<F>(
     extract_text: F,
 ) -> AppResult<Option<HistoryEntry>>
 where
-    F: FnOnce() -> Option<String>,
+    F: FnOnce() -> R,
+    R: Into<ExtractionResult>,
 {
     process_file_inner(
         src,
@@ -517,7 +525,7 @@ where
     )
 }
 
-pub fn process_dropped_prepared_with<F>(
+pub fn process_dropped_prepared_with<F, R>(
     src: &Path,
     config: &AppConfig,
     hash_index: &mut HashIndex,
@@ -526,7 +534,8 @@ pub fn process_dropped_prepared_with<F>(
     extract_text: F,
 ) -> AppResult<Option<HistoryEntry>>
 where
-    F: FnOnce() -> Option<String>,
+    F: FnOnce() -> R,
+    R: Into<ExtractionResult>,
 {
     process_file_inner(
         src,
@@ -539,7 +548,14 @@ where
     )
 }
 
-fn process_file_inner<F>(
+fn format_not_sure_reason(reason: &str, note: Option<ExtractionNote>) -> String {
+    match note {
+        Some(n) => format!("{reason}; {}", n.reason_suffix()),
+        None => reason.to_string(),
+    }
+}
+
+fn process_file_inner<F, R>(
     src: &Path,
     config: &AppConfig,
     hash_index: &mut HashIndex,
@@ -549,7 +565,8 @@ fn process_file_inner<F>(
     extract_text: F,
 ) -> AppResult<Option<HistoryEntry>>
 where
-    F: FnOnce() -> Option<String>,
+    F: FnOnce() -> R,
+    R: Into<ExtractionResult>,
 {
     if !src.is_file() || should_ignore_file(src) {
         return Ok(None);
@@ -599,8 +616,11 @@ where
         )
     } else {
         let initial = classify_file_with_folders(&src_canon, &config.rules, None, &existing_folders);
+        let mut extraction_note = None;
         let outcome = if needs_content_extraction(&src_canon, &config.rules) {
-            if let Some(text) = extract_text() {
+            let extraction: ExtractionResult = extract_text().into();
+            extraction_note = extraction.note;
+            if let Some(text) = extraction.text {
                 classify_file_with_folders(&src_canon, &config.rules, Some(&text), &existing_folders)
             } else {
                 initial
@@ -630,7 +650,7 @@ where
             } => (
                 config.not_sure_dir(),
                 ActionStatus::NeedsReview,
-                reason,
+                format_not_sure_reason(&reason, extraction_note),
                 None,
                 None,
                 suggested_folders,
@@ -1542,7 +1562,7 @@ pub fn reverse_all_moves_to_downloads(
     })
 }
 
-pub fn rescan_single_not_sure_file_with<F>(
+pub fn rescan_single_not_sure_file_with<F, R>(
     src: &Path,
     config: &AppConfig,
     hash_index: &mut HashIndex,
@@ -1551,7 +1571,8 @@ pub fn rescan_single_not_sure_file_with<F>(
     extract_text: F,
 ) -> AppResult<Option<HistoryEntry>>
 where
-    F: FnOnce() -> Option<String>,
+    F: FnOnce() -> R,
+    R: Into<ExtractionResult>,
 {
     if !src.is_file() || should_ignore_file(src) {
         return Ok(None);
@@ -1584,7 +1605,8 @@ where
         let existing_folders = config.list_subject_folders().unwrap_or_default();
         let initial = classify_file_with_folders(&src_canon, &config.rules, None, &existing_folders);
         let outcome = if needs_content_extraction(&src_canon, &config.rules) {
-            if let Some(text) = extract_text() {
+            let extraction: ExtractionResult = extract_text().into();
+            if let Some(text) = extraction.text {
                 classify_file_with_folders(&src_canon, &config.rules, Some(&text), &existing_folders)
             } else {
                 initial
@@ -2457,5 +2479,28 @@ mod tests {
             index.find_existing_original(&orig_entry.sha256, &downloads.join("probe2.pdf")),
             Some(orig_entry.destination_path)
         );
+    }
+
+    #[test]
+    fn extraction_note_appears_in_not_sure_reason_without_leaking_text() {
+        let (_tmp, downloads, mut cfg) = setup_env();
+        cfg.dry_run = false;
+        let pdf = downloads.join("protected_scan.pdf");
+        fs::write(&pdf, b"encrypted payload").unwrap();
+
+        let mut index = HashIndex::default();
+        let mut history = HistoryStore::default();
+        let entry = process_watched_prepared_with(&pdf, &cfg, &mut index, &mut history, None, || {
+            ExtractionResult {
+                text: None,
+                note: Some(ExtractionNote::EncryptedPdf),
+            }
+        })
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(entry.status, ActionStatus::NeedsReview);
+        assert!(entry.reason.contains("encrypted PDF"));
+        assert!(!entry.reason.contains("encrypted payload"));
     }
 }
