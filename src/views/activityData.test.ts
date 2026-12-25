@@ -20,6 +20,7 @@ function makeSnapshot(overrides?: Partial<AppSnapshot["config"]>, missing: strin
         reduced_motion: false,
       },
       first_run_completed: true,
+      tutorial_completed: true,
       shortcut_enabled: true,
       ...overrides,
     },

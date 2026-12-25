@@ -98,7 +98,7 @@ export function ActivityHero({
   );
 
   return (
-    <section className="hero" aria-label="Sorting status">
+    <section className="hero" data-tour="hero" aria-label="Sorting status">
       <div className="hero-copy">
         <h2 className="hero-title">{state.title}</h2>
         {state.sub && <p className="hero-sub">{state.sub}</p>}

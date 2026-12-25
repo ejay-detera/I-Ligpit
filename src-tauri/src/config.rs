@@ -112,6 +112,8 @@ pub struct AppConfig {
     pub mascot: MascotConfig,
     #[serde(default)]
     pub first_run_completed: bool,
+    #[serde(default)]
+    pub tutorial_completed: bool,
     #[serde(default = "default_true")]
     pub shortcut_enabled: bool,
 }
@@ -227,6 +229,7 @@ impl AppConfig {
             rules: starter_presets(),
             mascot: MascotConfig::default(),
             first_run_completed: false,
+            tutorial_completed: false,
             shortcut_enabled: true,
         }
     }
@@ -697,6 +700,12 @@ where
     unreachable!("rename loop always returns")
 }
 
+pub fn mark_tutorial_completed(config: &mut AppConfig, path: &Path) -> AppResult<()> {
+    let previous = config.tutorial_completed;
+    config.tutorial_completed = true;
+    write_json_atomic(path, config).inspect_err(|_| config.tutorial_completed = previous)
+}
+
 pub fn read_json_or_default<T: DeserializeOwned>(path: &Path, default: impl FnOnce() -> T) -> AppResult<T> {
     if !path.exists() {
         return Ok(default());
@@ -1070,5 +1079,30 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
             .collect();
         assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn tutorial_flag_is_saved_and_rolled_back_when_the_save_fails() {
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("config.json");
+        let mut cfg = AppConfig::with_defaults(vec![], tmp.path().join("Library"));
+        mark_tutorial_completed(&mut cfg, &file).unwrap();
+        let saved: AppConfig = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(saved.tutorial_completed);
+
+        let blocker = tmp.path().join("blocker");
+        fs::write(&blocker, b"x").unwrap();
+        let mut unsaved = AppConfig::with_defaults(vec![], tmp.path().join("Library"));
+        assert!(mark_tutorial_completed(&mut unsaved, &blocker.join("config.json")).is_err());
+        assert!(!unsaved.tutorial_completed);
+    }
+
+    #[test]
+    fn config_saved_before_the_tutorial_existed_still_needs_it() {
+        let cfg = AppConfig::with_defaults(vec![], PathBuf::from("Library"));
+        let mut value = serde_json::to_value(cfg).unwrap();
+        value.as_object_mut().unwrap().remove("tutorial_completed");
+        let loaded: AppConfig = serde_json::from_value(value).unwrap();
+        assert!(!loaded.tutorial_completed);
     }
 }

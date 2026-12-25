@@ -343,7 +343,7 @@ export function ActivityView({
         onViewProgress={onViewProgress}
       />
 
-      <div className="section-head">
+      <div className="section-head" data-tour="folders">
         <h3>Folders</h3>
         <button type="button" className="link link-btn" onClick={onNavigateRules}>
           See all
@@ -351,14 +351,14 @@ export function ActivityView({
       </div>
 
       {featuredFolders.length === 0 ? (
-        <div className="folder-empty-line">
+        <div className="folder-empty-line" data-tour="folders">
           <span>No folders yet. Add a subject rule to create one.</span>
           <button type="button" className="btn btn-sm" onClick={onNavigateRules}>
             Subject rules
           </button>
         </div>
       ) : (
-        <div className="folder-grid">
+        <div className="folder-grid" data-tour="folders">
           {featuredFolders.map((name, idx) => {
             const info = folderCounts[name];
             const isLoading = !info || info.loading;
@@ -395,7 +395,7 @@ export function ActivityView({
         </div>
       )}
 
-      <div className="section-head">
+      <div className="section-head" data-tour="activity">
         <h3>Recent activity</h3>
         <div className="filter-group" role="group" aria-label="Filter activity">
           {(
@@ -421,7 +421,7 @@ export function ActivityView({
         </div>
       </div>
 
-      <section className="panel" aria-label="Activity history">
+      <section className="panel" data-tour="activity" aria-label="Activity history">
         {filteredActivity.length === 0 ? (
           <div className="empty-state">
             <IconFolder />
