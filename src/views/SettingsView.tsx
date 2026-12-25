@@ -51,6 +51,8 @@ export function SettingsView({
   const [destError, setDestError] = useState<string | null>(null);
   const [reverseAllTarget, setReverseAllTarget] = useState<ReverseAllInfo | null>(null);
   const [reverseAllError, setReverseAllError] = useState<string | null>(null);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [confirmResetHashes, setConfirmResetHashes] = useState(false);
 
   useEffect(() => {
     if (!reverseAllTarget) return;
@@ -154,7 +156,7 @@ export function SettingsView({
       } else {
         setReverseAllTarget(null);
         setInfoNotice(
-          `Moved ${res.moved} file${res.moved === 1 ? "" : "s"} back to Downloads. Sorting is paused until you resume.`,
+          `Restored ${res.moved} file${res.moved === 1 ? "" : "s"} back to original folders (or Downloads). Sorting is paused until you resume.`,
         );
       }
     } catch (err) {
@@ -162,6 +164,32 @@ export function SettingsView({
     } finally {
       setBusyId(null);
     }
+  }
+
+  async function handleClearDryRun() {
+    await onRunCommand("clear-dry-run", async () => {
+      const snap = await invoke<AppSnapshot>("clear_dry_run_history");
+      setInfoNotice("Cleared dry-run preview logs.");
+      return snap;
+    });
+  }
+
+  async function handleClearHistory() {
+    await onRunCommand("clear-history", async () => {
+      const snap = await invoke<AppSnapshot>("clear_activity_history");
+      setConfirmClearHistory(false);
+      setInfoNotice("Cleared activity history log (files on disk were not modified).");
+      return snap;
+    });
+  }
+
+  async function handleResetHashes() {
+    await onRunCommand("reset-hashes", async () => {
+      const snap = await invoke<AppSnapshot>("reset_hash_index");
+      setConfirmResetHashes(false);
+      setInfoNotice("Reset SHA-256 duplicate index (files on disk were not modified).");
+      return snap;
+    });
   }
 
   return (
@@ -338,7 +366,7 @@ export function SettingsView({
               <span className="settings-check-copy">
                 <span className="settings-check-title">Reverse all moves</span>
                 <span className="field-hint">
-                  Send every file in I-Ligpit Library back to Downloads.
+                  Restore files to their original folders (or Downloads if unavailable).
                 </span>
               </span>
               <button
@@ -347,7 +375,7 @@ export function SettingsView({
                 disabled={busyId === "inspect-reverse-all"}
                 onClick={() => void handleOpenReverseAll()}
               >
-                Move all back to Downloads
+                Restore all files
               </button>
             </div>
           </div>
@@ -479,6 +507,98 @@ export function SettingsView({
             </div>
           )}
         </section>
+
+        <section className="settings-card">
+          <h2>Data &amp; privacy</h2>
+          <div className="settings-check-list">
+            <div className="settings-reverse-row">
+              <span className="settings-check-copy">
+                <span className="settings-check-title">Dry-run preview logs</span>
+                <span className="field-hint">Remove simulated move previews from Activity.</span>
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busyId === "clear-dry-run"}
+                onClick={() => void handleClearDryRun()}
+              >
+                Clear dry-run logs
+              </button>
+            </div>
+
+            <div className="settings-reverse-row">
+              <span className="settings-check-copy">
+                <span className="settings-check-title">Activity history</span>
+                <span className="field-hint">Clear saved move logs without touching files on disk.</span>
+              </span>
+              {confirmClearHistory ? (
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger-solid"
+                    disabled={busyId === "clear-history"}
+                    onClick={() => void handleClearHistory()}
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busyId === "clear-history"}
+                    onClick={() => setConfirmClearHistory(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  disabled={busyId === "clear-history"}
+                  onClick={() => setConfirmClearHistory(true)}
+                >
+                  Clear history
+                </button>
+              )}
+            </div>
+
+            <div className="settings-reverse-row">
+              <span className="settings-check-copy">
+                <span className="settings-check-title">Duplicate index</span>
+                <span className="field-hint">Reset SHA-256 index stored in app data.</span>
+              </span>
+              {confirmResetHashes ? (
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger-solid"
+                    disabled={busyId === "reset-hashes"}
+                    onClick={() => void handleResetHashes()}
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busyId === "reset-hashes"}
+                    onClick={() => setConfirmResetHashes(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  disabled={busyId === "reset-hashes"}
+                  onClick={() => setConfirmResetHashes(true)}
+                >
+                  Reset hash index
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
       </div>
 
       {reverseAllTarget && (
@@ -493,12 +613,12 @@ export function SettingsView({
               <div>
                 <div className="scan-modal-title-row">
                   <IconAlert />
-                  <h2 id="reverse-all-title">Move all files back to Downloads?</h2>
+                  <h2 id="reverse-all-title">Restore all sorted files?</h2>
                 </div>
                 <p className="scan-modal-sub">
                   {reverseAllTarget.file_count === 0
                     ? "There are no files inside your I-Ligpit Library to move back."
-                    : `This will move ${reverseAllTarget.file_count} file${reverseAllTarget.file_count === 1 ? "" : "s"} from I-Ligpit Library back to Downloads.`}
+                    : `This will restore ${reverseAllTarget.file_count} file${reverseAllTarget.file_count === 1 ? "" : "s"} from I-Ligpit Library back to their original folders (or Downloads if unavailable).`}
                 </p>
               </div>
               <button
@@ -551,7 +671,7 @@ export function SettingsView({
                   disabled={Boolean(busyId)}
                   onClick={() => void handleConfirmReverseAll()}
                 >
-                  {busyId === "reverse-all" ? "Moving..." : "Move all back to Downloads"}
+                  {busyId === "reverse-all" ? "Restoring..." : "Restore all files"}
                 </button>
               )}
             </div>
