@@ -1595,12 +1595,27 @@ fn open_mascot_menu(app: AppHandle, state: State<'_, ManagedState>) -> AppResult
     Ok(())
 }
 
+fn require_main_label(label: &str) -> AppResult<()> {
+    if label != "main" {
+        return Err(AppError::PathEscape(format!(
+            "Window '{label}' is not permitted to perform this action"
+        )));
+    }
+    Ok(())
+}
+
+fn require_main_window(window: &tauri::WebviewWindow) -> AppResult<()> {
+    require_main_label(window.label())
+}
+
 #[tauri::command]
 fn add_rule(
     rule: SubjectRule,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let (snap, mui) = {
         let mut guard = lock_state(&state)?;
         let added = guard.config.add_rule(rule)?;
@@ -1617,9 +1632,11 @@ fn add_rule(
 #[tauri::command]
 fn update_rule(
     rule: SubjectRule,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let (snap, mui) = {
         let mut guard = lock_state(&state)?;
         let updated = guard.config.update_rule(rule)?;
@@ -1636,9 +1653,11 @@ fn update_rule(
 #[tauri::command]
 fn delete_rule(
     rule_id: String,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let (snap, mui) = {
         let mut guard = lock_state(&state)?;
         guard.config.delete_rule(&rule_id)?;
@@ -1654,9 +1673,11 @@ fn delete_rule(
 #[tauri::command]
 fn create_subject_folder(
     name: String,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let (snap, mui) = {
         let mut guard = lock_state(&state)?;
         guard.config.create_subject_folder(&name)?;
@@ -1669,8 +1690,10 @@ fn create_subject_folder(
 #[tauri::command]
 fn inspect_subject_folder(
     name: String,
+    window: tauri::WebviewWindow,
     state: State<'_, ManagedState>,
 ) -> AppResult<mover::SubjectFolderInfo> {
+    require_main_window(&window)?;
     let guard = lock_state(&state)?;
     mover::inspect_subject_folder(&name, &guard.config)
 }
@@ -1678,12 +1701,21 @@ fn inspect_subject_folder(
 #[tauri::command]
 fn delete_subject_folder(
     name: String,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let (snap, mui) = {
         let mut guard = lock_state(&state)?;
-        mover::delete_subject_folder(&name, &guard.config)?;
+        let CoreState {
+            config,
+            hash_index,
+            history,
+            ..
+        } = &mut *guard;
+        mover::delete_subject_folder(&name, config, hash_index, history)?;
+        guard.persist_runtime()?;
         (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
@@ -1701,9 +1733,11 @@ pub struct RestoreCommandResult {
 #[tauri::command]
 fn restore_and_delete_subject_folder(
     name: String,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<RestoreCommandResult> {
+    require_main_window(&window)?;
     let downloads = app
         .path()
         .download_dir()
@@ -1746,9 +1780,11 @@ fn restore_and_delete_subject_folder(
 
 #[tauri::command]
 fn inspect_reverse_all(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<mover::ReverseAllInfo> {
+    require_main_window(&window)?;
     let downloads = app
         .path()
         .download_dir()
@@ -1759,9 +1795,11 @@ fn inspect_reverse_all(
 
 #[tauri::command]
 fn reverse_all_moves_to_downloads(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<RestoreCommandResult> {
+    require_main_window(&window)?;
     let downloads = app
         .path()
         .download_dir()
@@ -1825,9 +1863,11 @@ fn assign_not_sure_file(
     folder_name: String,
     file_name: Option<String>,
     learn_keyword: Option<String>,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let (snap, mui) = {
         let mut guard = lock_state(&state)?;
         let CoreState {
@@ -1919,9 +1959,11 @@ fn assign_not_sure_batch(
     items: Vec<BatchAssignItem>,
     folder_name: String,
     learn_keyword: Option<String>,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<BatchAssignResult> {
+    require_main_window(&window)?;
     let (moved, errors, snap, mui) = {
         let mut guard = lock_state(&state)?;
         let CoreState {
@@ -1961,9 +2003,11 @@ fn assign_duplicate_file(
     entry_id: Option<String>,
     file_name: String,
     folder_name: String,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let (snap, mui) = {
         let mut guard = lock_state(&state)?;
         let CoreState {
@@ -1991,9 +2035,11 @@ fn assign_duplicate_file(
 fn delete_duplicate_file(
     entry_id: Option<String>,
     file_name: String,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let (snap, mui) = {
         let mut guard = lock_state(&state)?;
         let CoreState {
@@ -2019,9 +2065,11 @@ fn delete_duplicate_file(
 #[tauri::command]
 fn set_destination_root(
     path: String,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let (snap, mui) = {
         let mut guard = lock_state(&state)?;
         guard.config.set_destination_root(std::path::Path::new(&path))?;
@@ -2035,9 +2083,11 @@ fn set_destination_root(
 #[tauri::command]
 fn add_watched_dir(
     path: String,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let (snap, mui, watch_err) = {
         let mut guard = lock_state(&state)?;
         guard.config.add_watched_dir(std::path::Path::new(&path))?;
@@ -2056,9 +2106,11 @@ fn add_watched_dir(
 fn replace_watched_dir(
     old_path: String,
     new_path: String,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let (snap, mui, watch_err) = {
         let mut guard = lock_state(&state)?;
         guard
@@ -2077,9 +2129,11 @@ fn replace_watched_dir(
 
 #[tauri::command]
 fn reset_watched_dirs_to_default(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let defaults = app
         .path()
         .download_dir()
@@ -2102,9 +2156,11 @@ fn reset_watched_dirs_to_default(
 #[tauri::command]
 fn remove_watched_dir(
     path: String,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let (snap, mui, watch_err) = {
         let mut guard = lock_state(&state)?;
         guard.config.remove_watched_dir(std::path::Path::new(&path))?;
@@ -2136,9 +2192,11 @@ fn suggest_keyword(file_name: String) -> Option<String> {
 #[tauri::command]
 fn set_shortcut_enabled(
     enabled: bool,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let shortcut = default_global_shortcut();
     let status = if enabled {
         match app.global_shortcut().register(shortcut) {
@@ -2166,9 +2224,11 @@ fn set_shortcut_enabled(
 #[tauri::command]
 fn set_autostart(
     enabled: bool,
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
     let res = if enabled {
         app.autolaunch().enable()
     } else {
@@ -3312,6 +3372,19 @@ mod tests {
 
         assert!(matches!(
             resolve_scan_target_dirs(&watched, Some(&outside.to_string_lossy())),
+            Err(AppError::PathEscape(_))
+        ));
+    }
+
+    #[test]
+    fn require_main_label_rejects_companion_windows() {
+        assert!(require_main_label("main").is_ok());
+        assert!(matches!(
+            require_main_label("mascot"),
+            Err(AppError::PathEscape(_))
+        ));
+        assert!(matches!(
+            require_main_label("popover"),
             Err(AppError::PathEscape(_))
         ));
     }

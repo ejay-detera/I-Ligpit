@@ -114,6 +114,28 @@ impl HashIndex {
             }
         }
     }
+
+    pub fn matching_keys<F>(&self, mut predicate: F) -> std::collections::HashSet<String>
+    where
+        F: FnMut(&Path) -> bool,
+    {
+        self.entries
+            .values()
+            .flatten()
+            .filter(|p| predicate(p))
+            .map(|p| normalized_path_key(p))
+            .collect()
+    }
+
+    pub fn remove_matching<F>(&mut self, mut predicate: F)
+    where
+        F: FnMut(&Path) -> bool,
+    {
+        self.entries.retain(|_, paths| {
+            paths.retain(|p| !predicate(p));
+            !paths.is_empty()
+        });
+    }
 }
 
 #[cfg(test)]
