@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::File;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
@@ -39,20 +40,52 @@ pub struct HashIndex {
     entries: HashMap<String, Vec<PathBuf>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HashOutcome {
+    Ready(Option<String>),
+    Cancelled,
+}
+
 pub fn sha256_file_bounded(path: &Path, max_bytes: u64) -> AppResult<Option<String>> {
-    let meta = std::fs::metadata(path).map_err(|e| AppError::io("inspect file size before hashing", e))?;
-    if meta.len() > max_bytes {
-        return Ok(None);
+    match sha256_file_bounded_cancellable(path, max_bytes, &AtomicBool::new(false))? {
+        HashOutcome::Ready(digest) => Ok(digest),
+        HashOutcome::Cancelled => Ok(None),
     }
-    sha256_file(path).map(Some)
+}
+
+pub fn sha256_file_bounded_cancellable(
+    path: &Path,
+    max_bytes: u64,
+    cancel: &AtomicBool,
+) -> AppResult<HashOutcome> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(HashOutcome::Cancelled);
+    }
+    let meta =
+        std::fs::metadata(path).map_err(|e| AppError::io("inspect file size before hashing", e))?;
+    if meta.len() > max_bytes {
+        return Ok(HashOutcome::Ready(None));
+    }
+    match sha256_file_cancellable(path, Some(cancel))? {
+        Some(digest) => Ok(HashOutcome::Ready(Some(digest))),
+        None => Ok(HashOutcome::Cancelled),
+    }
 }
 
 pub fn sha256_file(path: &Path) -> AppResult<String> {
+    sha256_file_cancellable(path, None)?
+        .ok_or_else(|| AppError::Io("Hashing unexpectedly interrupted".to_string()))
+}
+
+fn sha256_file_cancellable(path: &Path, cancel: Option<&AtomicBool>) -> AppResult<Option<String>> {
     let file = File::open(path).map_err(|e| AppError::io("open file for hashing", e))?;
     let mut reader = BufReader::new(file);
     let mut hasher = Sha256::new();
     let mut buf = [0u8; HASH_BUFFER_SIZE];
     loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(None);
+        }
         let read = reader
             .read(&mut buf)
             .map_err(|e| AppError::io("read file for hashing", e))?;
@@ -67,7 +100,7 @@ pub fn sha256_file(path: &Path) -> AppResult<String> {
         use std::fmt::Write;
         let _ = write!(&mut out, "{byte:02x}");
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 impl HashIndex {
@@ -218,5 +251,25 @@ mod tests {
         fs::write(&big, vec![42u8; 256]).unwrap();
         assert_eq!(sha256_file_bounded(&big, 128).unwrap(), None);
         assert!(sha256_file_bounded(&big, 512).unwrap().is_some());
+    }
+
+    #[test]
+    fn cancellable_hash_stops_on_signal_and_matches_when_uncancelled() {
+        let tmp = tempdir().unwrap();
+        let sample = tmp.path().join("sample.bin");
+        fs::write(&sample, vec![7u8; 1024]).unwrap();
+
+        let cancelled = AtomicBool::new(true);
+        assert_eq!(
+            sha256_file_bounded_cancellable(&sample, 4096, &cancelled).unwrap(),
+            HashOutcome::Cancelled
+        );
+
+        let active = AtomicBool::new(false);
+        let expected = sha256_file(&sample).unwrap();
+        assert_eq!(
+            sha256_file_bounded_cancellable(&sample, 4096, &active).unwrap(),
+            HashOutcome::Ready(Some(expected))
+        );
     }
 }
