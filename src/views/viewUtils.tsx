@@ -55,11 +55,25 @@ const KEYWORD_STOPWORDS = new Set([
   "version",
   "ver",
   "rev",
+  "pxl",
+  "dsc",
+  "mvimg",
+  "received",
+  "whatsapp",
+  "viber",
+  "fb",
+  "zoom",
   "the",
   "and",
   "for",
   "with",
 ]);
+
+function isKeywordStopword(tok: string): boolean {
+  if (KEYWORD_STOPWORDS.has(tok)) return true;
+  const alphaPrefix = tok.replace(/\d+$/, "");
+  return alphaPrefix.length > 0 && KEYWORD_STOPWORDS.has(alphaPrefix);
+}
 
 const RESERVED_WIN_NAMES = new Set([
   "CON", "PRN", "AUX", "NUL",
@@ -68,17 +82,17 @@ const RESERVED_WIN_NAMES = new Set([
 ]);
 
 function isCourseCodePair(alpha: string, digits: string): boolean {
-  if (!/^[a-z]{2,5}$/.test(alpha) || KEYWORD_STOPWORDS.has(alpha)) return false;
+  if (!/^[a-z]{2,5}$/.test(alpha) || isKeywordStopword(alpha)) return false;
   return /^\d{2,4}[a-z]?$/.test(digits);
 }
 
 export function suggestKeywordClient(fileName: string): string | null {
   const dot = fileName.lastIndexOf(".");
   const stem = (dot > 0 ? fileName.slice(0, dot) : fileName).toLowerCase();
-  const rawTokens = stem.split(/[^a-z0-9]+/).filter(Boolean);
+  const rawTokens = stem.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   for (let i = 0; i < rawTokens.length; i++) {
     const tok = rawTokens[i];
-    if (tok.length >= 3 && /[a-z]/.test(tok) && /\d/.test(tok) && !KEYWORD_STOPWORDS.has(tok)) {
+    if (tok.length >= 3 && /\p{L}/u.test(tok) && /\d/.test(tok) && !isKeywordStopword(tok)) {
       return tok;
     }
     if (i + 1 < rawTokens.length && isCourseCodePair(tok, rawTokens[i + 1])) {
@@ -87,9 +101,40 @@ export function suggestKeywordClient(fileName: string): string | null {
   }
   return (
     rawTokens.find(
-      (t) => t.length >= 3 && !/^\d+$/.test(t) && !KEYWORD_STOPWORDS.has(t),
+      (t) => t.length >= 3 && !/^\d+$/.test(t) && !isKeywordStopword(t),
     ) ?? null
   );
+}
+
+export function inferTopicSuggestion(entries: HistoryEntry[]): string | null {
+  const counts = new Map<string, number>();
+  const bump = (topic: string) => counts.set(topic, (counts.get(topic) ?? 0) + 1);
+  for (const entry of entries) {
+    const lower = entry.file_name.toLowerCase();
+    const dot = lower.lastIndexOf(".");
+    const ext = dot > 0 ? lower.slice(dot + 1) : "";
+    const stem = (dot > 0 ? lower.slice(0, dot) : lower).replace(/[^\p{L}\p{N}]+/gu, " ");
+    if (/\b(receipt|receipts|invoice|invoices|bill|bills|gcash|maya)\b/.test(stem)) {
+      bump("Receipts");
+    } else if (/\b(certificate|certificates|diploma|cert)\b/.test(stem)) {
+      bump("Certificates");
+    } else if (/\b(resume|resumes|cv)\b/.test(stem)) {
+      bump("Resumes");
+    } else if (ext === "ppt" || ext === "pptx") {
+      bump("Slides");
+    } else if (ext === "xls" || ext === "xlsx" || ext === "csv") {
+      bump("Spreadsheets");
+    }
+  }
+  let best: string | null = null;
+  let bestCount = 0;
+  for (const [topic, count] of counts.entries()) {
+    if (count > bestCount) {
+      best = topic;
+      bestCount = count;
+    }
+  }
+  return best;
 }
 
 export function isValidFolderSuggestion(raw: string): boolean {

@@ -1337,9 +1337,11 @@ input[type="checkbox"]:disabled {
 .dup-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   flex-shrink: 0;
   flex-wrap: wrap;
+  min-width: 270px;
 }
 
 .dup-move-drawer {
@@ -2061,6 +2063,11 @@ input[type="checkbox"]:disabled {
 
   .dup-boxes {
     grid-template-columns: 1fr;
+  }
+
+  .dup-actions {
+    min-width: 0;
+    justify-content: flex-start;
   }
 
   .settings-grid {

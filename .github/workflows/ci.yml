@@ -44,6 +44,9 @@ jobs:
       - name: Validate docs structure
         run: node scripts/check-docs.mjs --mode=project
 
+      - name: Run frontend tests
+        run: pnpm test
+
       - name: Build frontend
         run: pnpm build
 

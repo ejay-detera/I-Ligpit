@@ -28,11 +28,27 @@ const KEYWORD_STOPWORDS: &[&str] = &[
     "version",
     "ver",
     "rev",
+    "pxl",
+    "dsc",
+    "mvimg",
+    "received",
+    "whatsapp",
+    "viber",
+    "fb",
+    "zoom",
     "the",
     "and",
     "for",
     "with",
 ];
+
+fn is_keyword_stopword(tok: &str) -> bool {
+    if KEYWORD_STOPWORDS.contains(&tok) {
+        return true;
+    }
+    let alpha_prefix = tok.trim_end_matches(|c: char| c.is_ascii_digit());
+    !alpha_prefix.is_empty() && KEYWORD_STOPWORDS.contains(&alpha_prefix)
+}
 
 const MAX_SUGGESTED_FOLDERS: usize = 3;
 const MAX_HITS_PER_KEYWORD: usize = 3;
@@ -216,7 +232,7 @@ fn is_course_code_pair(alpha: &str, digits: &str) -> bool {
     if !(2..=5).contains(&a_len) || !(2..=4).contains(&d_len) {
         return false;
     }
-    if !alpha.chars().all(|c| c.is_ascii_alphabetic()) || KEYWORD_STOPWORDS.contains(&alpha) {
+    if !alpha.chars().all(|c| c.is_ascii_alphabetic()) || is_keyword_stopword(alpha) {
         return false;
     }
     let core_digits = digits.strip_suffix(|c: char| c.is_ascii_alphabetic()).unwrap_or(digits);
@@ -236,10 +252,10 @@ pub fn suggest_keyword_from_filename(file_name: &str) -> Option<String> {
 
     for i in 0..raw_tokens.len() {
         let tok = &raw_tokens[i];
-        if tok.len() >= 3
-            && tok.chars().any(|c| c.is_ascii_alphabetic())
+        if tok.chars().count() >= 3
+            && tok.chars().any(|c| c.is_alphabetic())
             && tok.chars().any(|c| c.is_ascii_digit())
-            && !KEYWORD_STOPWORDS.contains(&tok.as_str())
+            && !is_keyword_stopword(tok)
         {
             return Some(tok.clone());
         }
@@ -250,9 +266,9 @@ pub fn suggest_keyword_from_filename(file_name: &str) -> Option<String> {
 
     raw_tokens
         .into_iter()
-        .filter(|t| t.len() >= 3)
+        .filter(|t| t.chars().count() >= 3)
         .filter(|t| !t.chars().all(|c| c.is_ascii_digit()))
-        .find(|t| !KEYWORD_STOPWORDS.contains(&t.as_str()))
+        .find(|t| !is_keyword_stopword(t))
 }
 
 pub fn suggest_matching_folders(
@@ -748,6 +764,18 @@ mod tests {
             Some("cs204".to_string())
         );
         assert_eq!(suggest_keyword_from_filename("page 04 draft.pdf"), None);
+        assert_eq!(
+            suggest_keyword_from_filename("page12_notes.pdf"),
+            Some("notes".to_string())
+        );
+        assert_eq!(
+            suggest_keyword_from_filename("img01_receipt.jpg"),
+            Some("receipt".to_string())
+        );
+        assert_eq!(
+            suggest_keyword_from_filename("résumé_2026.pdf"),
+            Some("résumé".to_string())
+        );
     }
 
     #[test]

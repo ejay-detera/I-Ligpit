@@ -152,6 +152,7 @@ export default function App() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
         const tag = (document.activeElement?.tagName ?? "").toLowerCase();
         if (tag === "input" || tag === "textarea" || tag === "select") return;
         const latest = snapshotRef.current?.history.find(
