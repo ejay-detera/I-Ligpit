@@ -197,6 +197,26 @@ pub fn starter_presets() -> Vec<SubjectRule> {
     ]
 }
 
+fn canon_or_clean(path: &Path) -> PathBuf {
+    fs::canonicalize(path)
+        .map(clean_path)
+        .unwrap_or_else(|_| clean_path(path.to_path_buf()))
+}
+
+fn same_normalized_path(a: &Path, b: &Path) -> bool {
+    normalized_path_key(&canon_or_clean(a)) == normalized_path_key(&canon_or_clean(b))
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    let ka = normalized_path_key(&canon_or_clean(a));
+    let kb = normalized_path_key(&canon_or_clean(b));
+    ka == kb || ka.starts_with(&format!("{kb}\\")) || kb.starts_with(&format!("{ka}\\"))
+}
+
+fn has_git_ancestor(dir: &Path) -> bool {
+    dir.ancestors().any(|ancestor| ancestor.join(".git").exists())
+}
+
 impl AppConfig {
     pub fn with_defaults(watched_dirs: Vec<PathBuf>, destination_root: PathBuf) -> Self {
         Self {
@@ -282,17 +302,15 @@ impl AppConfig {
                 canon.display()
             )));
         }
-        if canon.join(".git").exists() {
+        if has_git_ancestor(&canon) {
             return Err(AppError::InvalidFolderName(
-                "Cannot use a git repository as the I-Ligpit sorted library".to_string(),
+                "Cannot use a git repository (or folder inside one) as the I-Ligpit sorted library".to_string(),
             ));
         }
-        let overlaps_watched = self.watched_dirs.iter().any(|watched| {
-            let w_canon = fs::canonicalize(watched)
-                .map(crate::mover::clean_path)
-                .unwrap_or_else(|_| watched.clone());
-            canon.starts_with(&w_canon) || w_canon.starts_with(&canon)
-        });
+        let overlaps_watched = self
+            .watched_dirs
+            .iter()
+            .any(|watched| paths_overlap(&canon, watched));
         if overlaps_watched {
             return Err(AppError::InvalidFolderName(
                 "Sorted library folder cannot be inside or contain a watched folder".to_string(),
@@ -323,19 +341,20 @@ impl AppConfig {
                 canon.display()
             )));
         }
-        if let Ok(dest_canon) = fs::canonicalize(&self.destination_root).map(crate::mover::clean_path)
-            && (canon.starts_with(&dest_canon) || dest_canon.starts_with(&canon))
-        {
+        if has_git_ancestor(&canon) {
+            return Err(AppError::InvalidFolderName(
+                "Cannot watch a git repository or a folder inside one".to_string(),
+            ));
+        }
+        if paths_overlap(&canon, &self.destination_root) {
             return Err(AppError::InvalidFolderName(
                 "Cannot watch the I-Ligpit destination folder or a folder containing it".to_string(),
             ));
         }
-        let already_exists = self.watched_dirs.iter().any(|existing| {
-            let ex_canon = fs::canonicalize(existing)
-                .map(crate::mover::clean_path)
-                .unwrap_or_else(|_| existing.clone());
-            ex_canon == canon
-        });
+        let already_exists = self
+            .watched_dirs
+            .iter()
+            .any(|existing| same_normalized_path(existing, &canon));
         if already_exists {
             return Err(AppError::DuplicateRule(format!(
                 "Already watching '{}'",
@@ -347,16 +366,9 @@ impl AppConfig {
     }
 
     pub fn remove_watched_dir(&mut self, dir: &Path) -> AppResult<()> {
-        let target_canon = fs::canonicalize(dir)
-            .map(crate::mover::clean_path)
-            .unwrap_or_else(|_| dir.to_path_buf());
         let before = self.watched_dirs.len();
-        self.watched_dirs.retain(|existing| {
-            let ex_canon = fs::canonicalize(existing)
-                .map(crate::mover::clean_path)
-                .unwrap_or_else(|_| existing.clone());
-            ex_canon != target_canon && existing != dir
-        });
+        self.watched_dirs
+            .retain(|existing| !same_normalized_path(existing, dir));
         if self.watched_dirs.len() == before {
             return Err(AppError::FileNotFound(format!(
                 "Folder '{}' is not in watched list",
@@ -373,15 +385,11 @@ impl AppConfig {
                 new_dir.display()
             )));
         }
-        let old_canon = fs::canonicalize(old_dir)
-            .map(crate::mover::clean_path)
-            .unwrap_or_else(|_| old_dir.to_path_buf());
-        let Some(pos) = self.watched_dirs.iter().position(|existing| {
-            let ex_canon = fs::canonicalize(existing)
-                .map(crate::mover::clean_path)
-                .unwrap_or_else(|_| existing.clone());
-            ex_canon == old_canon || existing == old_dir
-        }) else {
+        let Some(pos) = self
+            .watched_dirs
+            .iter()
+            .position(|existing| same_normalized_path(existing, old_dir))
+        else {
             return Err(AppError::FileNotFound(format!(
                 "Folder '{}' is not in watched list",
                 old_dir.display()
@@ -397,21 +405,18 @@ impl AppConfig {
                 new_canon.display()
             )));
         }
-        if let Ok(dest_canon) = fs::canonicalize(&self.destination_root).map(crate::mover::clean_path)
-            && (new_canon.starts_with(&dest_canon) || dest_canon.starts_with(&new_canon))
-        {
+        if has_git_ancestor(&new_canon) {
+            return Err(AppError::InvalidFolderName(
+                "Cannot watch a git repository or a folder inside one".to_string(),
+            ));
+        }
+        if paths_overlap(&new_canon, &self.destination_root) {
             return Err(AppError::InvalidFolderName(
                 "Cannot watch the I-Ligpit destination folder or a folder containing it".to_string(),
             ));
         }
         let duplicate_other = self.watched_dirs.iter().enumerate().any(|(idx, existing)| {
-            if idx == pos {
-                return false;
-            }
-            let ex_canon = fs::canonicalize(existing)
-                .map(crate::mover::clean_path)
-                .unwrap_or_else(|_| existing.clone());
-            ex_canon == new_canon
+            idx != pos && same_normalized_path(existing, &new_canon)
         });
         if duplicate_other {
             return Err(AppError::DuplicateRule(format!(
@@ -981,9 +986,15 @@ mod tests {
         fs::create_dir_all(&new_lib).unwrap();
 
         let mut cfg = AppConfig::with_defaults(vec![watched.clone()], tmp.path().join("SnapShelf"));
+        let repo_docs = repo.join("docs");
+        fs::create_dir_all(&repo_docs).unwrap();
         assert!(cfg.set_destination_root(Path::new(r"C:\Windows")).is_err());
         assert!(cfg.set_destination_root(&tmp.path().join("missing")).is_err());
         assert!(cfg.set_destination_root(&repo).is_err());
+        assert!(cfg.set_destination_root(&repo_docs).is_err());
+        assert!(cfg.add_watched_dir(&repo).is_err());
+        assert!(cfg.add_watched_dir(&repo_docs).is_err());
+        assert!(cfg.replace_watched_dir(&watched, &repo_docs).is_err());
         assert!(cfg.set_destination_root(&watched).is_err());
         assert!(cfg.set_destination_root(&watched_sub).is_err());
 

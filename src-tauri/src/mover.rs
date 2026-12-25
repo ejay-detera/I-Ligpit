@@ -33,35 +33,141 @@ pub struct DropBatchSummary {
     pub errors: Vec<String>,
 }
 
-pub fn is_protected_system_path(path: &Path) -> bool {
-    let lower = clean_path(path.to_path_buf())
-        .to_string_lossy()
-        .replace('/', "\\")
-        .to_ascii_lowercase();
-    let trimmed = lower.trim_end_matches('\\');
+fn normalized_trim(path: &Path) -> String {
+    normalized_path_key(path)
+        .trim_end_matches('\\')
+        .to_string()
+}
+
+fn env_normalized(var: &str) -> Option<String> {
+    std::env::var_os(var)
+        .map(|v| normalized_trim(Path::new(&v)))
+        .filter(|s| !s.is_empty())
+}
+
+fn matches_prefix(trimmed: &str, prefix: &str) -> bool {
+    !prefix.is_empty() && (trimmed == prefix || trimmed.starts_with(&format!("{prefix}\\")))
+}
+
+fn is_protected_system_path_with(
+    path: &Path,
+    env_system_prefixes: &[String],
+    env_appdata_prefixes: &[String],
+    user_profile: Option<&str>,
+    temp_dir: Option<&str>,
+) -> bool {
+    let trimmed_owned = normalized_trim(path);
+    let trimmed = trimmed_owned.as_str();
+    if trimmed.is_empty() {
+        return true;
+    }
     if trimmed.len() == 2 && trimmed.ends_with(':') {
         return true;
     }
-    let blocked_prefixes = [
-        r"c:\windows",
-        r"c:\program files",
-        r"c:\program files (x86)",
-        r"c:\programdata",
-        r"c:\$recycle.bin",
-        r"c:\system volume information",
-    ];
-    for prefix in blocked_prefixes {
-        if trimmed == prefix || trimmed.starts_with(&format!("{prefix}\\")) {
+    if trimmed.starts_with(r"\\") {
+        let segments = trimmed
+            .trim_start_matches('\\')
+            .split('\\')
+            .filter(|s| !s.is_empty())
+            .count();
+        if segments <= 2 {
             return true;
         }
+    }
+
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3 && bytes[1] == b':' && bytes[2] == b'\\' {
+        let after_drive = &trimmed[3..];
+        for seg in [
+            "windows",
+            "program files",
+            "program files (x86)",
+            "programdata",
+            "$recycle.bin",
+            "system volume information",
+        ] {
+            if matches_prefix(after_drive, seg) {
+                return true;
+            }
+        }
+        if after_drive == "users" {
+            return true;
+        }
+    }
+
+    if env_system_prefixes
+        .iter()
+        .any(|p| matches_prefix(trimmed, p))
+    {
+        return true;
+    }
+
+    if let Some(profile) = user_profile
+        && !profile.is_empty()
+        && trimmed == profile
+    {
+        return true;
+    }
+
+    if trimmed.split('\\').any(|seg| {
+        matches!(
+            seg,
+            ".ssh" | ".gnupg" | ".aws" | ".azure" | ".kube" | ".docker"
+        )
+    }) {
+        return true;
+    }
+
+    if let Some(temp) = temp_dir
+        && !temp.is_empty()
+        && trimmed.starts_with(&format!("{temp}\\"))
+    {
+        return false;
     }
     if trimmed.contains(r"\appdata\local\temp\") {
         return false;
     }
+
+    if env_appdata_prefixes
+        .iter()
+        .any(|p| matches_prefix(trimmed, p))
+    {
+        return true;
+    }
+
     trimmed.contains(r"\appdata\local\")
         || trimmed.contains(r"\appdata\roaming\")
         || trimmed.contains(r"\appdata\locallow\")
         || trimmed.ends_with(r"\appdata")
+        || trimmed.ends_with(r"\appdata\local")
+        || trimmed.ends_with(r"\appdata\roaming")
+        || trimmed.ends_with(r"\appdata\locallow")
+}
+
+pub fn is_protected_system_path(path: &Path) -> bool {
+    let sys_prefixes: Vec<String> = [
+        "SystemRoot",
+        "WINDIR",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+    ]
+    .into_iter()
+    .filter_map(env_normalized)
+    .collect();
+    let appdata_prefixes: Vec<String> = ["APPDATA", "LOCALAPPDATA"]
+        .into_iter()
+        .filter_map(env_normalized)
+        .collect();
+    let user_profile = env_normalized("USERPROFILE");
+    let temp_dir = normalized_trim(&std::env::temp_dir());
+    is_protected_system_path_with(
+        path,
+        &sys_prefixes,
+        &appdata_prefixes,
+        user_profile.as_deref(),
+        Some(temp_dir.as_str()),
+    )
 }
 
 pub fn filter_dropped_paths(paths: &[PathBuf], config: &AppConfig) -> (Vec<PathBuf>, DropBatchSummary) {
@@ -1645,6 +1751,44 @@ mod tests {
         assert!(is_protected_system_path(Path::new(
             r"C:\Program Files\Tool\readme.txt"
         )));
+        assert!(is_protected_system_path(Path::new(
+            r"D:\Windows\System32\cmd.exe"
+        )));
+        assert!(is_protected_system_path(Path::new(
+            r"E:\Program Files\AppData\Local\Temp\evil.exe"
+        )));
+        assert!(is_protected_system_path(Path::new(
+            r"C:\Users\demo\.ssh\id_rsa"
+        )));
+        assert!(is_protected_system_path(Path::new(
+            r"C:\Users\demo\.aws\credentials"
+        )));
+        assert!(is_protected_system_path(Path::new(r"C:\Users")));
+        assert!(is_protected_system_path(Path::new(r"\\server\share")));
+        assert!(!is_protected_system_path(Path::new(
+            r"\\server\share\Downloads\file.pdf"
+        )));
+        assert!(is_protected_system_path_with(
+            Path::new(r"F:\CustomRoot"),
+            &[r"f:\customroot".to_string()],
+            &[],
+            Some(r"c:\users\alice"),
+            None,
+        ));
+        assert!(is_protected_system_path_with(
+            Path::new(r"C:\Users\Alice"),
+            &[],
+            &[],
+            Some(r"c:\users\alice"),
+            None,
+        ));
+        assert!(!is_protected_system_path_with(
+            Path::new(r"C:\Users\Alice\Downloads"),
+            &[],
+            &[],
+            Some(r"c:\users\alice"),
+            None,
+        ));
     }
 
     #[test]
