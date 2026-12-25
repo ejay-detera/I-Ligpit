@@ -8,7 +8,7 @@ Optional active skills: none required (all rules below apply directly).
 
 | Path | Purpose |
 |---|---|
-| `src/` | React + TypeScript UI (calls typed Tauri commands only) |
+| `src/` | React + TypeScript UI (`src/App.tsx` shell, `src/views/` view modules; calls typed Tauri commands only) |
 | `src/App.css` | Design tokens and styling authority |
 | `src-tauri/src/` | Rust backend: watcher, classifier, OCR, safe mover, undo log |
 | `src-tauri/tauri.conf.json` | Tauri window, bundle, and strict offline CSP authority |
