@@ -86,6 +86,7 @@ export interface AppConfig {
   rules: SubjectRule[];
   mascot: MascotConfig;
   first_run_completed: boolean;
+  tutorial_completed: boolean;
   shortcut_enabled: boolean;
 }
 

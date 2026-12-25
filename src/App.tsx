@@ -20,6 +20,7 @@ import {
   IconSliders,
 } from "./components/Icons";
 import { Modal } from "./components/Modal";
+import { SpotlightTour } from "./components/SpotlightTour";
 import { StatusRail } from "./components/StatusRail";
 import {
   addToast,
@@ -31,6 +32,7 @@ import {
   toastLifetimeMs,
 } from "./components/toasts";
 import { ToastStack } from "./components/ToastStack";
+import { tourSteps } from "./components/tour";
 import {
   AppErrorPayload,
   AppSnapshot,
@@ -45,6 +47,7 @@ import {
   ALL_WATCHED_SENTINEL,
   RESET_WATCHED_SENTINEL,
 } from "./views/ActivityHero";
+import { heroState } from "./views/activityData";
 import { ActivityView } from "./views/ActivityView";
 import { DuplicatesView } from "./views/DuplicatesView";
 import { ReviewView } from "./views/ReviewView";
@@ -106,6 +109,8 @@ export default function App() {
   const [watchedError, setWatchedError] = useState<string | null>(null);
   const [newlyMovedIds, setNewlyMovedIds] = useState<Set<string>>(() => new Set());
   const [railHopping, setRailHopping] = useState(false);
+  const [tourReplay, setTourReplay] = useState(false);
+  const [tourSkipped, setTourSkipped] = useState(false);
 
   const mainRef = useRef<HTMLElement | null>(null);
   const createFolderInputRef = useRef<HTMLInputElement | null>(null);
@@ -636,6 +641,14 @@ export default function App() {
 
   const destRoot = snapshot?.config.destination_root ?? "";
   const subjectFolders = snapshot?.subject_folders ?? [];
+  const tourRequired =
+    !loading && !loadError && snapshot?.config.tutorial_completed === false && !tourSkipped;
+  const tourOpen = tourRequired || tourReplay;
+
+  useEffect(() => {
+    if (tourOpen && view !== "activity") setView("activity");
+  }, [tourOpen, view]);
+
   const togglePause = () => {
     if (!snapshot) return;
     void runCommand("pause", () =>
@@ -665,6 +678,7 @@ export default function App() {
 
           <button
             type="button"
+            data-tour="needs-you"
             className={`nav-item ${view === "review" ? "active" : ""}`}
             onClick={() => setView("review")}
           >
@@ -679,6 +693,7 @@ export default function App() {
 
           <button
             type="button"
+            data-tour="needs-you"
             className={`nav-item ${view === "duplicates" ? "active" : ""}`}
             onClick={() => setView("duplicates")}
           >
@@ -693,6 +708,7 @@ export default function App() {
 
           <button
             type="button"
+            data-tour="rules"
             className={`nav-item ${view === "rules" ? "active" : ""}`}
             onClick={() => setView("rules")}
           >
@@ -714,7 +730,7 @@ export default function App() {
           </button>
         </nav>
 
-        <div className="sidebar-status-card">
+        <div className="sidebar-status-card" data-tour="sidebar-status">
           <div className="sidebar-status-copy">
             <span className="sidebar-status-title">
               <span className={`status-dot ${statusDotClass}`} aria-hidden="true" />
@@ -1081,12 +1097,16 @@ export default function App() {
                 onRunCommand={runCommand}
                 onAddWatchedFolder={handleAddWatchedFolder}
                 onResetWatchedDirs={handleResetWatchedDirs}
+                onViewTutorial={() => {
+                  setView("activity");
+                  setTourReplay(true);
+                }}
               />
             )}
           </ErrorBoundary>
         )}
 
-        {scanProgress && !scanModalHidden && (
+        {scanProgress && !scanModalHidden && !tourOpen && (
           <Modal
             labelledBy="scan-modal-title"
             dismissible={true}
@@ -1427,6 +1447,22 @@ export default function App() {
         onOpenReview={() => setView("review")}
         onOpenSettings={() => setView("settings")}
       />
+
+      {tourOpen && snapshot && (
+        <SpotlightTour
+          steps={tourSteps(
+            heroState(snapshot, scanProgress).kind,
+            subjectFolders.length > 0,
+            history.length > 0,
+          )}
+          required={tourRequired}
+          onFinish={async () => applySnapshot(await invoke<AppSnapshot>("complete_tutorial"))}
+          onClose={() => {
+            setTourReplay(false);
+            setTourSkipped(true);
+          }}
+        />
+      )}
     </div>
   );
 }

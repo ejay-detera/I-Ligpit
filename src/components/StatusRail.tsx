@@ -33,7 +33,7 @@ export function StatusRail({
       : "dot-live";
 
   return (
-    <aside className="rail" aria-label="Status and review queue">
+    <aside className="rail" data-tour="rail" aria-label="Status and review queue">
       <div
         className={`rail-iggy-wrap ${hopping ? "is-hopping" : ""}`}
         onAnimationEnd={onHopEnd}

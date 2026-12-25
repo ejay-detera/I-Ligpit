@@ -11,7 +11,7 @@ pub mod watcher;
 use classifier::RulePreviewResult;
 use config::{
     cleanup_stale_temp_files, dedup_paths, list_files_in_dir, migrate_legacy_mascot_config,
-    normalized_path_key, now_unix_ms, read_json_or_recover, write_json_atomic, AppConfig,
+    mark_tutorial_completed, normalized_path_key, now_unix_ms, read_json_or_recover, write_json_atomic, AppConfig,
     DiskFileItem, MascotMode, MascotPosition, PeekEdge, SubjectRule,
 };
 use duplicates::{
@@ -2354,6 +2354,23 @@ fn suggest_keyword(file_name: String) -> Option<String> {
 }
 
 #[tauri::command]
+fn complete_tutorial(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
+    let (snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        let config_path = guard.config_path.clone();
+        mark_tutorial_completed(&mut guard.config, &config_path)?;
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[tauri::command]
 fn set_shortcut_enabled(
     enabled: bool,
     window: tauri::WebviewWindow,
@@ -3339,7 +3356,9 @@ pub fn run() {
             } else {
                 Some(startup_warnings.join(" "))
             };
-            let show_main_on_boot = !config.first_run_completed || startup_warning.is_some();
+            let show_main_on_boot = !config.first_run_completed
+                || !config.tutorial_completed
+                || startup_warning.is_some();
             if !config.first_run_completed {
                 config.first_run_completed = true;
                 write_json_atomic(&config_path, &config)?;
@@ -3467,6 +3486,7 @@ pub fn run() {
             suggest_keyword,
             set_shortcut_enabled,
             set_autostart,
+            complete_tutorial,
             scan_now,
             rescan_not_sure,
             set_scan_paused,

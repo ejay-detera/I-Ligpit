@@ -29,6 +29,7 @@ interface SettingsViewProps {
   onRunCommand: (id: string, fn: () => Promise<AppSnapshot>) => Promise<void>;
   onAddWatchedFolder: (selectAfter?: boolean) => Promise<void>;
   onResetWatchedDirs: () => Promise<void>;
+  onViewTutorial: () => void;
 }
 
 export function SettingsView({
@@ -48,6 +49,7 @@ export function SettingsView({
   onRunCommand,
   onAddWatchedFolder,
   onResetWatchedDirs,
+  onViewTutorial,
 }: SettingsViewProps) {
   const [destError, setDestError] = useState<string | null>(null);
   const [reverseAllTarget, setReverseAllTarget] = useState<ReverseAllInfo | null>(null);
@@ -385,6 +387,21 @@ export function SettingsView({
       </div>
 
       <div className="settings-col">
+        <section className="settings-card">
+          <h2>Help</h2>
+          <div className="settings-check-list">
+            <div className="settings-reverse-row">
+              <span className="settings-check-copy">
+                <span className="settings-check-title">Tutorial</span>
+                <span className="field-hint">See how I-Ligpit works again.</span>
+              </span>
+              <button type="button" className="btn btn-sm" onClick={onViewTutorial}>
+                View tutorial
+              </button>
+            </div>
+          </div>
+        </section>
+
         <section className="settings-card">
           <h2>Iggy companion</h2>
           <div className="settings-check-list">
