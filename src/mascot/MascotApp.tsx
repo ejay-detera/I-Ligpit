@@ -215,8 +215,8 @@ export default function MascotApp() {
     unlockSnappySound();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      void 0;
+    } catch (err) {
+      console.warn("Pointer capture failed on mascot press:", err);
     }
     dragStartRef.current = { x: e.clientX, y: e.clientY, startedDrag: false };
   };
@@ -236,8 +236,8 @@ export default function MascotApp() {
         if (e.currentTarget.hasPointerCapture(e.pointerId)) {
           e.currentTarget.releasePointerCapture(e.pointerId);
         }
-      } catch {
-        void 0;
+      } catch (err) {
+        console.warn("Pointer capture release failed before drag:", err);
       }
       void invoke<boolean>("start_mascot_drag")
         .then((started) => {
@@ -258,8 +258,8 @@ export default function MascotApp() {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
-    } catch {
-      void 0;
+    } catch (err) {
+      console.warn("Pointer capture release failed on pointer up:", err);
     }
     const start = dragStartRef.current;
     dragStartRef.current = null;

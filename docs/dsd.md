@@ -27,7 +27,7 @@ Every UI screen and component must clear this floor. Intentional exceptions must
 - Don't add decorative pill-shaped status tags, eyebrow/kicker badges above headings, or hype chips → **Do** let plain hierarchy and crisp icon+label status speak.
 - Don't add redundant labels repeating what the heading already says → **Do** delete redundant kickers and eyebrows.
 - Don't italicize random mid-headline words for faux editorial flair → **Do** keep headline weight/style deliberate and clean.
-- Don't add `FIG//` annotation stamps, blueprint grids, section numbers (`01 / 02`), gradients (gradient text, fills, or borders), glassmorphism/backdrop-blur crutches, ambient neon/purple glows, or decorative sparkles → **Do** use flat intentional surfaces, crisp borders/spacing, and solid theme tokens.
+- Don't add `FIG//` annotation stamps, blueprint grids, section numbers (`01 / 02`), gradients (gradient text, fills, or borders), glassmorphism/backdrop-blur crutches, ambient neon/purple glows, or decorative sparkles → **Do** use flat intentional surfaces, crisp borders/spacing, and solid theme tokens. *Scoped exception (user-approved redesign):* the Activity banner may use the blue gradient; the right status column and the Iggy popover may use the gradient with a frosted glass panel. Glass must have a solid fallback under reduced transparency and keep body text at 4.5:1 or higher. No other surface uses gradients or glass.
 
 **Color, Geometry, Typography & Icons**
 - Don't hardcode arbitrary hex colors or use flat gray wash / rainbow palettes → **Do** use `src/App.css` tokens with one restrained accent for focus/action.

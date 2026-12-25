@@ -3,25 +3,48 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import {
   BrandMark,
   IconAlert,
   IconCheck,
+  IconClock,
   IconClose,
+  IconCopy,
   IconFolder,
   IconPause,
   IconPlay,
   IconPlus,
   IconRefresh,
+  IconSettings,
+  IconSliders,
 } from "./components/Icons";
+import { Modal } from "./components/Modal";
+import { StatusRail } from "./components/StatusRail";
+import {
+  addToast,
+  dismissToast,
+  errorHint,
+  isRetryable,
+  NewToast,
+  ToastItem,
+  toastLifetimeMs,
+} from "./components/toasts";
+import { ToastStack } from "./components/ToastStack";
 import {
   AppErrorPayload,
   AppSnapshot,
   BatchAssignResult,
   formatIpcError,
   HistoryEntry,
+  ipcErrorKind,
   ScanProgress,
 } from "./types";
+import {
+  ADD_WATCHED_SENTINEL,
+  ALL_WATCHED_SENTINEL,
+  RESET_WATCHED_SENTINEL,
+} from "./views/ActivityHero";
 import { ActivityView } from "./views/ActivityView";
 import { DuplicatesView } from "./views/DuplicatesView";
 import { ReviewView } from "./views/ReviewView";
@@ -38,10 +61,6 @@ import {
 import "./App.css";
 
 type View = "activity" | "review" | "duplicates" | "rules" | "settings";
-
-const ALL_WATCHED_SENTINEL = "__all_watched__";
-const ADD_WATCHED_SENTINEL = "__add_watched__";
-const RESET_WATCHED_SENTINEL = "__reset_watched__";
 
 function formatScanSummary(p: ScanProgress): string {
   const parts: string[] = [];
@@ -67,10 +86,8 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [bannerError, setBannerError] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [startupWarningDismissed, setStartupWarningDismissed] = useState(false);
-  const [infoNotice, setInfoNotice] = useState<string | null>(null);
-  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [scanUntilDone, setScanUntilDone] = useState(false);
@@ -86,25 +103,162 @@ export default function App() {
   const [ruleFormOpen, setRuleFormOpen] = useState(false);
 
   const [watchedError, setWatchedError] = useState<string | null>(null);
+  const [newlyMovedIds, setNewlyMovedIds] = useState<Set<string>>(() => new Set());
+  const [railHopping, setRailHopping] = useState(false);
 
   const mainRef = useRef<HTMLElement | null>(null);
   const createFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const scanModalFocusRef = useRef<HTMLButtonElement | null>(null);
   const lastSeqRef = useRef<number>(0);
   const snapshotRef = useRef<AppSnapshot | null>(null);
+  const viewRef = useRef<View>("activity");
+  const initializedHistoryRef = useRef(false);
+  const knownEntryIdsRef = useRef<Set<string>>(new Set());
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+  const rowHighlightTimersRef = useRef<Map<string, number>>(new Map());
+
   useEffect(() => {
     snapshotRef.current = snapshot;
   }, [snapshot]);
 
-  const applySnapshot = useCallback((next: AppSnapshot) => {
-    const seq = next.snapshot_seq ?? 0;
-    if (seq > 0 && seq < lastSeqRef.current) return;
-    if (seq > lastSeqRef.current) lastSeqRef.current = seq;
-    setSnapshot(next);
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
+
+  const dismissToastById = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => dismissToast(prev, id));
   }, []);
+
+  const pushToast = useCallback(
+    (toast: NewToast) => {
+      setToasts((prev) => {
+        const next = addToast(prev, toast);
+        const inserted = next[0];
+        if (inserted) {
+          const existingTimer = toastTimersRef.current.get(inserted.id);
+          if (existingTimer !== undefined) {
+            window.clearTimeout(existingTimer);
+            toastTimersRef.current.delete(inserted.id);
+          }
+          const lifetime = toastLifetimeMs(inserted.kind);
+          if (lifetime !== null) {
+            const handle = window.setTimeout(() => {
+              toastTimersRef.current.delete(inserted.id);
+              setToasts((cur) => dismissToast(cur, inserted.id));
+            }, lifetime);
+            toastTimersRef.current.set(inserted.id, handle);
+          }
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const pushError = useCallback(
+    (err: unknown, retry?: () => void) => {
+      const text = formatIpcError(err);
+      const kind = ipcErrorKind(err);
+      pushToast({
+        kind: "error",
+        text,
+        hint: errorHint(kind),
+        onRetry: retry && isRetryable(kind) ? retry : undefined,
+      });
+    },
+    [pushToast],
+  );
+
+  const setBannerError = useCallback(
+    (msg: string | null) => {
+      if (msg) {
+        pushToast({ kind: "error", text: msg });
+      }
+    },
+    [pushToast],
+  );
+
+  const setInfoNotice = useCallback(
+    (msg: string | null) => {
+      if (msg) {
+        pushToast({ kind: "success", text: msg });
+      }
+    },
+    [pushToast],
+  );
+
+  const markMovedRowHighlight = useCallback((id: string) => {
+    setNewlyMovedIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    const oldTimer = rowHighlightTimersRef.current.get(id);
+    if (oldTimer !== undefined) {
+      window.clearTimeout(oldTimer);
+    }
+    const handle = window.setTimeout(() => {
+      rowHighlightTimersRef.current.delete(id);
+      setNewlyMovedIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }, 1250);
+    rowHighlightTimersRef.current.set(id, handle);
+  }, []);
+
+  const applySnapshot = useCallback(
+    (next: AppSnapshot) => {
+      const seq = next.snapshot_seq ?? 0;
+      if (seq > 0 && seq < lastSeqRef.current) return;
+      if (seq > lastSeqRef.current) lastSeqRef.current = seq;
+
+      if (!initializedHistoryRef.current) {
+        initializedHistoryRef.current = true;
+        knownEntryIdsRef.current = new Set(next.history.map((e) => e.id));
+      } else {
+        let sawNewMove = false;
+        for (const entry of next.history) {
+          if (knownEntryIdsRef.current.has(entry.id)) continue;
+          knownEntryIdsRef.current.add(entry.id);
+          if (entry.status === "moved" && !entry.undone) {
+            sawNewMove = true;
+            if (viewRef.current === "activity") {
+              markMovedRowHighlight(entry.id);
+            }
+          }
+        }
+        if (sawNewMove && !next.config.mascot.reduced_motion) {
+          setRailHopping(true);
+        }
+      }
+
+      setSnapshot(next);
+    },
+    [markMovedRowHighlight],
+  );
 
   useEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0;
   }, [view]);
+
+  useEffect(() => {
+    return () => {
+      for (const timer of toastTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      for (const timer of rowHighlightTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, []);
 
   const loadState = useCallback(async () => {
     setLoading(true);
@@ -127,10 +281,17 @@ export default function App() {
         applySnapshot(event.payload);
       }),
       listen<HistoryEntry>("iligpit://needs-review", (event) => {
-        setReviewNotice(`Moved "${event.payload.file_name}" to Not sure.`);
+        pushToast({
+          kind: "info",
+          text: `Moved "${event.payload.file_name}" to Not sure.`,
+          action: {
+            label: "Review",
+            onClick: () => setView("review"),
+          },
+        });
       }),
       listen<AppErrorPayload>("iligpit://error", (event) => {
-        setBannerError(event.payload.message);
+        pushError(event.payload);
       }),
       listen<ScanProgress>("iligpit://scan-progress", (event) => {
         setScanProgress(event.payload);
@@ -145,14 +306,13 @@ export default function App() {
           target === "settings"
         ) {
           setView(target);
-          if (target === "review") setReviewNotice(null);
         }
       }),
     ];
 
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
-        if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+        if (document.querySelector("dialog[open]")) return;
         const tag = (document.activeElement?.tagName ?? "").toLowerCase();
         if (tag === "input" || tag === "textarea" || tag === "select") return;
         const latest = snapshotRef.current?.history.find(
@@ -160,19 +320,21 @@ export default function App() {
         );
         if (!latest) return;
         e.preventDefault();
-        void (async () => {
+        const runUndo = () => {
           setBusyId(latest.id);
-          setBannerError(null);
-          try {
-            const snap = await invoke<AppSnapshot>("undo_move", { entryId: latest.id });
-            applySnapshot(snap);
-            setInfoNotice(`Restored "${latest.file_name}"`);
-          } catch (err) {
-            setBannerError(formatIpcError(err));
-          } finally {
-            setBusyId(null);
-          }
-        })();
+          void (async () => {
+            try {
+              const snap = await invoke<AppSnapshot>("undo_move", { entryId: latest.id });
+              applySnapshot(snap);
+              setInfoNotice(`Restored "${latest.file_name}"`);
+            } catch (err) {
+              pushError(err, runUndo);
+            } finally {
+              setBusyId(null);
+            }
+          })();
+        };
+        runUndo();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -183,37 +345,21 @@ export default function App() {
         void p.then((unlisten) => unlisten());
       }
     };
-  }, [loadState, applySnapshot]);
+  }, [loadState, applySnapshot, pushToast, pushError, setInfoNotice]);
 
   async function runCommand(id: string, fn: () => Promise<AppSnapshot>) {
     setBusyId(id);
-    setBannerError(null);
     try {
       const snap = await fn();
       applySnapshot(snap);
     } catch (err) {
-      setBannerError(formatIpcError(err));
+      pushError(err, () => void runCommand(id, fn));
     } finally {
       setBusyId(null);
     }
   }
 
   const isScanning = Boolean(scanProgress?.active);
-  const scanPaused = Boolean(scanProgress?.paused);
-
-  useEffect(() => {
-    if (!scanProgress || scanModalHidden) return;
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (scanProgress.active) {
-        setScanModalHidden(true);
-      } else {
-        setScanProgress(null);
-      }
-    };
-    window.addEventListener("keydown", onEsc);
-    return () => window.removeEventListener("keydown", onEsc);
-  }, [scanProgress, scanModalHidden]);
 
   const watchedDirsList = snapshot?.config.watched_dirs ?? [];
   const defaultDownloadDir = snapshot?.default_download_dir ?? null;
@@ -233,7 +379,6 @@ export default function App() {
     sameWinPath(watchedDirsList[0], defaultDownloadDir);
 
   async function handleScanNow(continuePass = false, overrideTarget?: string | null) {
-    setBannerError(null);
     const chosenTarget =
       overrideTarget !== undefined
         ? overrideTarget
@@ -250,12 +395,11 @@ export default function App() {
       });
       setScanProgress(progress);
     } catch (err) {
-      setBannerError(formatIpcError(err));
+      pushError(err, () => void handleScanNow(continuePass, overrideTarget));
     }
   }
 
   async function handleRescanNotSure(continuePass = false) {
-    setBannerError(null);
     setPostRuleRescanPrompt(false);
     setScanModalHidden(false);
     try {
@@ -265,7 +409,7 @@ export default function App() {
       });
       setScanProgress(progress);
     } catch (err) {
-      setBannerError(formatIpcError(err));
+      pushError(err, () => void handleRescanNotSure(continuePass));
     }
   }
 
@@ -276,7 +420,7 @@ export default function App() {
     try {
       await invoke("set_scan_paused", { paused: nextPaused });
     } catch (err) {
-      setBannerError(formatIpcError(err));
+      pushError(err);
     }
   }
 
@@ -287,7 +431,7 @@ export default function App() {
         await invoke("set_scan_auto_continue", { enabled: checked });
         setScanProgress((prev) => (prev ? { ...prev, auto_continue: checked } : prev));
       } catch (err) {
-        setBannerError(formatIpcError(err));
+        pushError(err);
       }
     }
   }
@@ -296,36 +440,17 @@ export default function App() {
     try {
       await invoke("cancel_scan");
     } catch (err) {
-      setBannerError(formatIpcError(err));
+      pushError(err);
     }
   }
 
   async function handleReveal(path: string) {
-    setBannerError(null);
     try {
       await revealItemInDir(path);
     } catch (err) {
-      setBannerError(formatIpcError(err));
+      pushError(err, () => void handleReveal(path));
     }
   }
-
-  useEffect(() => {
-    if (!createFolderModal) return;
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || busyId) return;
-      setCreateFolderModal(null);
-      setCreateFolderError(null);
-    };
-    window.addEventListener("keydown", onEsc);
-    return () => window.removeEventListener("keydown", onEsc);
-  }, [createFolderModal, busyId]);
-
-  useEffect(() => {
-    if (createFolderModal) {
-      createFolderInputRef.current?.focus();
-      createFolderInputRef.current?.select();
-    }
-  }, [createFolderModal?.sourceKey, createFolderModal?.mode]);
 
   function openCreateFolderModal(next: CreateFolderModalState) {
     setCreateFolderError(null);
@@ -406,7 +531,6 @@ export default function App() {
 
   async function handleAddWatchedFolder(selectAfter = false) {
     setWatchedError(null);
-    setBannerError(null);
     try {
       const picked = await openDialog({
         directory: true,
@@ -425,7 +549,7 @@ export default function App() {
     } catch (err) {
       const msg = formatIpcError(err);
       setWatchedError(msg);
-      if (selectAfter) setBannerError(msg);
+      if (selectAfter) pushError(err);
     } finally {
       setBusyId(null);
     }
@@ -433,7 +557,6 @@ export default function App() {
 
   async function handleResetWatchedDirs() {
     setWatchedError(null);
-    setBannerError(null);
     setBusyId("reset-watched");
     try {
       const snap = await invoke<AppSnapshot>("reset_watched_dirs_to_default");
@@ -443,7 +566,7 @@ export default function App() {
     } catch (err) {
       const msg = formatIpcError(err);
       setWatchedError(msg);
-      setBannerError(msg);
+      pushError(err);
     } finally {
       setBusyId(null);
     }
@@ -460,7 +583,7 @@ export default function App() {
   );
   const isReviewRescan = view === "review" && reviewEntries.length > 0;
   const isRulesView = view === "rules";
-  const isPagedView = view === "activity" || view === "review" || view === "duplicates";
+  const isPagedView = view === "review" || view === "duplicates";
 
   const watchedCount = snapshot?.config.watched_dirs.length ?? 0;
   const missingWatchedCount = snapshot?.missing_watched_dirs?.length ?? 0;
@@ -501,6 +624,12 @@ export default function App() {
 
   const destRoot = snapshot?.config.destination_root ?? "";
   const subjectFolders = snapshot?.subject_folders ?? [];
+  const togglePause = () => {
+    if (!snapshot) return;
+    void runCommand("pause", () =>
+      invoke<AppSnapshot>("set_paused", { paused: !snapshot.config.paused }),
+    );
+  };
 
   return (
     <div className="app-shell">
@@ -517,6 +646,7 @@ export default function App() {
             onClick={() => setView("activity")}
           >
             <span className="nav-item-label">
+              <IconClock />
               <span>Activity</span>
             </span>
           </button>
@@ -524,12 +654,10 @@ export default function App() {
           <button
             type="button"
             className={`nav-item ${view === "review" ? "active" : ""}`}
-            onClick={() => {
-              setView("review");
-              setReviewNotice(null);
-            }}
+            onClick={() => setView("review")}
           >
             <span className="nav-item-label">
+              <IconAlert />
               <span>Needs review</span>
             </span>
             {reviewEntries.length > 0 && (
@@ -543,6 +671,7 @@ export default function App() {
             onClick={() => setView("duplicates")}
           >
             <span className="nav-item-label">
+              <IconCopy />
               <span>Duplicates</span>
             </span>
             {duplicateEntries.length > 0 && (
@@ -556,6 +685,7 @@ export default function App() {
             onClick={() => setView("rules")}
           >
             <span className="nav-item-label">
+              <IconSliders />
               <span>Subject rules</span>
             </span>
           </button>
@@ -566,6 +696,7 @@ export default function App() {
             onClick={() => setView("settings")}
           >
             <span className="nav-item-label">
+              <IconSettings />
               <span>Settings</span>
             </span>
           </button>
@@ -595,12 +726,7 @@ export default function App() {
             type="button"
             className={`sidebar-pause-btn ${snapshot?.config.paused ? "is-active" : ""}`}
             disabled={!snapshot || busyId === "pause"}
-            onClick={() =>
-              snapshot &&
-              void runCommand("pause", () =>
-                invoke<AppSnapshot>("set_paused", { paused: !snapshot.config.paused }),
-              )
-            }
+            onClick={togglePause}
           >
             {snapshot?.config.paused ? <IconPlay /> : <IconPause />}
             <span>{snapshot?.config.paused ? "Resume sorting" : "Pause sorting"}</span>
@@ -609,121 +735,125 @@ export default function App() {
       </aside>
 
       <main ref={mainRef} className={`main ${isPagedView ? "main-paged" : ""}`}>
-        <header className="header">
-          <div>
-            <h1>{headings[view].title}</h1>
-            {headings[view].sub && <p className="header-sub">{headings[view].sub}</p>}
-          </div>
-          <div className="header-actions">
-            {scanProgress && scanModalHidden && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setScanModalHidden(false)}
-              >
-                {scanProgress.active
-                  ? scanProgress.paused
-                    ? "Paused — View"
-                    : "Scanning — View"
-                  : "Scan summary"}
-              </button>
-            )}
-            {isRulesView ? (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  setDraft(EMPTY_DRAFT);
-                  setRuleFormOpen((open) => !open);
-                }}
-              >
-                <IconPlus />
-                <span>{ruleFormOpen && !draft.id ? "Close form" : "Add rule"}</span>
-              </button>
-            ) : (
-              <>
-                {!isReviewRescan && snapshot && (
-                  <>
-                    <label className="sr-only" htmlFor="header-scan-source">
-                      Folder to scan
-                    </label>
-                    <select
-                      id="header-scan-source"
-                      className="select scan-source-select"
-                      disabled={isScanning}
-                      title={
-                        activeScanSource === ALL_WATCHED_SENTINEL
-                          ? watchedDirsList.join("\n")
-                          : activeScanSource
-                      }
-                      value={activeScanSource}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val === ADD_WATCHED_SENTINEL) {
-                          void handleAddWatchedFolder(true);
-                          return;
-                        }
-                        if (val === RESET_WATCHED_SENTINEL) {
-                          void handleResetWatchedDirs();
-                          return;
-                        }
-                        setSelectedScanSource(val);
-                      }}
-                    >
-                      {watchedDirsList.map((dir) => {
-                        const isDef = sameWinPath(dir, defaultDownloadDir);
-                        return (
-                          <option key={dir} value={dir}>
-                            {baseName(dir)}
-                            {isDef ? " (default)" : ""}
-                          </option>
-                        );
-                      })}
-                      {watchedDirsList.length > 1 && (
-                        <option value={ALL_WATCHED_SENTINEL}>
-                          All watched ({watchedDirsList.length})
-                        </option>
-                      )}
-                      {watchedDirsList.length === 0 && (
-                        <option value={ALL_WATCHED_SENTINEL}>No folder set</option>
-                      )}
-                      <option value={ADD_WATCHED_SENTINEL}>Add / choose folder…</option>
-                      {defaultDownloadDir && !isDefaultWatchedOnly && (
-                        <option value={RESET_WATCHED_SENTINEL}>Reset to Downloads</option>
-                      )}
-                    </select>
-                  </>
-                )}
+        <ToastStack toasts={toasts} onDismiss={dismissToastById} />
+
+        {view !== "activity" && (
+          <header className="header">
+            <div>
+              <h1>{headings[view].title}</h1>
+              {headings[view].sub && <p className="header-sub">{headings[view].sub}</p>}
+            </div>
+            <div className="header-actions">
+              {scanProgress && scanModalHidden && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setScanModalHidden(false)}
+                >
+                  {scanProgress.active
+                    ? scanProgress.paused
+                      ? "Paused — View"
+                      : "Scanning — View"
+                    : "Scan summary"}
+                </button>
+              )}
+              {isRulesView ? (
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={
-                    !snapshot ||
-                    snapshot.config.paused ||
-                    isScanning ||
-                    (!isReviewRescan && watchedDirsList.length === 0)
-                  }
-                  onClick={() =>
-                    void (isReviewRescan ? handleRescanNotSure(false) : handleScanNow(false))
-                  }
+                  onClick={() => {
+                    setDraft(EMPTY_DRAFT);
+                    setRuleFormOpen((open) => !open);
+                  }}
                 >
-                  <IconRefresh />
-                  <span>
-                    {isScanning
-                      ? scanPaused
-                        ? "Paused"
-                        : isReviewRescan || scanProgress?.kind === "not_sure"
-                          ? "Re-scanning..."
-                          : "Scanning..."
-                      : isReviewRescan
-                        ? "Re-scan"
-                        : "Scan now"}
-                  </span>
+                  <IconPlus />
+                  <span>{ruleFormOpen && !draft.id ? "Close form" : "Add rule"}</span>
                 </button>
-              </>
-            )}
-          </div>
-        </header>
+              ) : (
+                <>
+                  {!isReviewRescan && snapshot && (
+                    <>
+                      <label className="sr-only" htmlFor="header-scan-source">
+                        Folder to scan
+                      </label>
+                      <select
+                        id="header-scan-source"
+                        className="select scan-source-select"
+                        disabled={isScanning}
+                        title={
+                          activeScanSource === ALL_WATCHED_SENTINEL
+                            ? watchedDirsList.join("\n")
+                            : activeScanSource
+                        }
+                        value={activeScanSource}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === ADD_WATCHED_SENTINEL) {
+                            void handleAddWatchedFolder(true);
+                            return;
+                          }
+                          if (val === RESET_WATCHED_SENTINEL) {
+                            void handleResetWatchedDirs();
+                            return;
+                          }
+                          setSelectedScanSource(val);
+                        }}
+                      >
+                        {watchedDirsList.map((dir) => {
+                          const isDef = sameWinPath(dir, defaultDownloadDir);
+                          return (
+                            <option key={dir} value={dir}>
+                              {baseName(dir)}
+                              {isDef ? " (default)" : ""}
+                            </option>
+                          );
+                        })}
+                        {watchedDirsList.length > 1 && (
+                          <option value={ALL_WATCHED_SENTINEL}>
+                            All watched ({watchedDirsList.length})
+                          </option>
+                        )}
+                        {watchedDirsList.length === 0 && (
+                          <option value={ALL_WATCHED_SENTINEL}>No folder set</option>
+                        )}
+                        <option value={ADD_WATCHED_SENTINEL}>Add / choose folder…</option>
+                        {defaultDownloadDir && !isDefaultWatchedOnly && (
+                          <option value={RESET_WATCHED_SENTINEL}>Reset to Downloads</option>
+                        )}
+                      </select>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={
+                      !snapshot ||
+                      snapshot.config.paused ||
+                      isScanning ||
+                      (!isReviewRescan && watchedDirsList.length === 0)
+                    }
+                    onClick={() =>
+                      void (isReviewRescan ? handleRescanNotSure(false) : handleScanNow(false))
+                    }
+                  >
+                    <IconRefresh />
+                    <span>
+                      {isScanning
+                        ? scanProgress?.paused
+                          ? "Paused"
+                          : isReviewRescan || scanProgress?.kind === "not_sure"
+                            ? "Re-scanning..."
+                            : "Scanning..."
+                        : isReviewRescan
+                          ? "Re-scan"
+                          : "Scan now"}
+                    </span>
+                  </button>
+                </>
+              )}
+            </div>
+          </header>
+        )}
 
         {postRuleRescanPrompt && reviewEntries.length > 0 && !isScanning && (
           <div className="banner banner-review" role="status">
@@ -756,7 +886,7 @@ export default function App() {
           </div>
         )}
 
-        {snapshot?.config.dry_run && (
+        {view !== "activity" && snapshot?.config.dry_run && (
           <div className="banner banner-dry" role="status">
             <span className="banner-text">
               <IconAlert />
@@ -777,52 +907,6 @@ export default function App() {
           </div>
         )}
 
-        {reviewNotice && view !== "review" && (
-          <div className="banner banner-review" role="status">
-            <span className="banner-text">
-              <IconAlert />
-              <span>{reviewNotice}</span>
-            </span>
-            <div className="row-actions">
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setView("review");
-                  setReviewNotice(null);
-                }}
-              >
-                Review
-              </button>
-              <button
-                type="button"
-                className="btn btn-quiet"
-                aria-label="Dismiss review notice"
-                onClick={() => setReviewNotice(null)}
-              >
-                <IconClose />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {infoNotice && (
-          <div className="banner banner-info" role="status">
-            <span className="banner-text">
-              <IconCheck />
-              <span>{infoNotice}</span>
-            </span>
-            <button
-              type="button"
-              className="btn btn-quiet"
-              aria-label="Dismiss notice"
-              onClick={() => setInfoNotice(null)}
-            >
-              <IconClose />
-            </button>
-          </div>
-        )}
-
         {snapshot?.startup_warning && !startupWarningDismissed && (
           <div className="banner banner-error" role="alert">
             <span className="banner-text">
@@ -834,23 +918,6 @@ export default function App() {
               className="btn btn-quiet"
               aria-label="Dismiss recovery warning"
               onClick={() => setStartupWarningDismissed(true)}
-            >
-              <IconClose />
-            </button>
-          </div>
-        )}
-
-        {bannerError && (
-          <div className="banner banner-error" role="alert">
-            <span className="banner-text">
-              <IconAlert />
-              <span>{bannerError}</span>
-            </span>
-            <button
-              type="button"
-              className="btn btn-quiet"
-              aria-label="Dismiss error"
-              onClick={() => setBannerError(null)}
             >
               <IconClose />
             </button>
@@ -885,280 +952,307 @@ export default function App() {
           </section>
         )}
 
-        {!loading && !loadError && snapshot && view === "activity" && (
-          <ActivityView
-            history={history}
-            reviewEntries={reviewEntries}
-            duplicateCount={duplicateEntries.length}
-            subjectFolders={subjectFolders}
-            destRoot={destRoot}
-            busyId={busyId}
-            setBusyId={setBusyId}
-            setSnapshot={applySnapshot}
-            setBannerError={setBannerError}
-            setInfoNotice={setInfoNotice}
-            onNavigateReview={() => {
-              setView("review");
-              setReviewNotice(null);
-            }}
-            onNavigateDuplicates={() => setView("duplicates")}
-            onReveal={handleReveal}
-            onRunCommand={runCommand}
-            onOpenCreateFolderModal={openCreateFolderModal}
-            onSaveRuleFromSelection={handleSaveRuleFromSelection}
-            onScrollTop={() => {
-              if (mainRef.current) mainRef.current.scrollTop = 0;
-            }}
-          />
+        {!loading && !loadError && snapshot && (
+          <ErrorBoundary key={view}>
+            {view === "activity" && (
+              <ActivityView
+                snapshot={snapshot}
+                scanProgress={scanProgress}
+                history={history}
+                reviewEntries={reviewEntries}
+                subjectFolders={subjectFolders}
+                destRoot={destRoot}
+                watchedDirsList={watchedDirsList}
+                defaultDownloadDir={defaultDownloadDir}
+                activeScanSource={activeScanSource}
+                isDefaultWatchedOnly={isDefaultWatchedOnly}
+                newlyMovedIds={newlyMovedIds}
+                busyId={busyId}
+                setBusyId={setBusyId}
+                setSnapshot={applySnapshot}
+                setBannerError={setBannerError}
+                setInfoNotice={setInfoNotice}
+                onSelectScanSource={setSelectedScanSource}
+                onAddWatchedFolder={() => void handleAddWatchedFolder(true)}
+                onResetWatchedDirs={() => void handleResetWatchedDirs()}
+                onScanNow={() => void handleScanNow(false)}
+                onResumeSorting={togglePause}
+                onEnableAutoMove={() =>
+                  void runCommand("dry-run", () =>
+                    invoke<AppSnapshot>("set_dry_run", { enabled: false }),
+                  )
+                }
+                onViewProgress={() => setScanModalHidden(false)}
+                onNavigateRules={() => setView("rules")}
+                onNavigateSettings={() => setView("settings")}
+                onReveal={handleReveal}
+                onRunCommand={runCommand}
+                onOpenCreateFolderModal={openCreateFolderModal}
+                onSaveRuleFromSelection={handleSaveRuleFromSelection}
+                onScrollTop={() => {
+                  if (mainRef.current) mainRef.current.scrollTop = 0;
+                }}
+              />
+            )}
+
+            {view === "review" && (
+              <ReviewView
+                reviewEntries={reviewEntries}
+                subjectFolders={subjectFolders}
+                rules={snapshot.config.rules}
+                destRoot={destRoot}
+                busyId={busyId}
+                setBusyId={setBusyId}
+                setSnapshot={applySnapshot}
+                setBannerError={setBannerError}
+                setInfoNotice={setInfoNotice}
+                onReveal={handleReveal}
+                onRunCommand={runCommand}
+                onOpenCreateFolderModal={openCreateFolderModal}
+                onScrollTop={() => {
+                  if (mainRef.current) mainRef.current.scrollTop = 0;
+                }}
+              />
+            )}
+
+            {view === "duplicates" && (
+              <DuplicatesView
+                duplicateEntries={duplicateEntries}
+                subjectFolders={subjectFolders}
+                destRoot={destRoot}
+                busyId={busyId}
+                setBusyId={setBusyId}
+                setSnapshot={applySnapshot}
+                setInfoNotice={setInfoNotice}
+                onReveal={handleReveal}
+                onRunCommand={runCommand}
+                onOpenCreateFolderModal={openCreateFolderModal}
+                onScrollTop={() => {
+                  if (mainRef.current) mainRef.current.scrollTop = 0;
+                }}
+              />
+            )}
+
+            {view === "rules" && (
+              <RulesView
+                rules={snapshot.config.rules}
+                subjectFolders={subjectFolders}
+                destRoot={destRoot}
+                draft={draft}
+                setDraft={setDraft}
+                ruleFormOpen={ruleFormOpen}
+                setRuleFormOpen={setRuleFormOpen}
+                busyId={busyId}
+                setBusyId={setBusyId}
+                setSnapshot={applySnapshot}
+                setInfoNotice={setInfoNotice}
+                onRunCommand={runCommand}
+                onRuleSavedWithPendingReview={() => setPostRuleRescanPrompt(true)}
+              />
+            )}
+
+            {view === "settings" && (
+              <SettingsView
+                snapshot={snapshot}
+                destRoot={destRoot}
+                defaultDownloadDir={defaultDownloadDir}
+                isDefaultWatchedOnly={isDefaultWatchedOnly}
+                selectedScanSource={selectedScanSource}
+                setSelectedScanSource={setSelectedScanSource}
+                watchedError={watchedError}
+                setWatchedError={setWatchedError}
+                busyId={busyId}
+                setBusyId={setBusyId}
+                setSnapshot={applySnapshot}
+                setBannerError={setBannerError}
+                setInfoNotice={setInfoNotice}
+                onRunCommand={runCommand}
+                onAddWatchedFolder={handleAddWatchedFolder}
+                onResetWatchedDirs={handleResetWatchedDirs}
+              />
+            )}
+          </ErrorBoundary>
         )}
 
-        {!loading && !loadError && snapshot && view === "review" && (
-          <ReviewView
-            reviewEntries={reviewEntries}
-            subjectFolders={subjectFolders}
-            rules={snapshot.config.rules}
-            destRoot={destRoot}
-            busyId={busyId}
-            setBusyId={setBusyId}
-            setSnapshot={applySnapshot}
-            setBannerError={setBannerError}
-            setInfoNotice={setInfoNotice}
-            onReveal={handleReveal}
-            onRunCommand={runCommand}
-            onOpenCreateFolderModal={openCreateFolderModal}
-            onScrollTop={() => {
-              if (mainRef.current) mainRef.current.scrollTop = 0;
-            }}
-          />
-        )}
-
-        {!loading && !loadError && snapshot && view === "duplicates" && (
-          <DuplicatesView
-            duplicateEntries={duplicateEntries}
-            subjectFolders={subjectFolders}
-            destRoot={destRoot}
-            busyId={busyId}
-            setBusyId={setBusyId}
-            setSnapshot={applySnapshot}
-            setInfoNotice={setInfoNotice}
-            onReveal={handleReveal}
-            onRunCommand={runCommand}
-            onOpenCreateFolderModal={openCreateFolderModal}
-            onScrollTop={() => {
-              if (mainRef.current) mainRef.current.scrollTop = 0;
-            }}
-          />
-        )}
-
-        {!loading && !loadError && snapshot && view === "rules" && (
-          <RulesView
-            rules={snapshot.config.rules}
-            subjectFolders={subjectFolders}
-            destRoot={destRoot}
-            draft={draft}
-            setDraft={setDraft}
-            ruleFormOpen={ruleFormOpen}
-            setRuleFormOpen={setRuleFormOpen}
-            busyId={busyId}
-            setBusyId={setBusyId}
-            setSnapshot={applySnapshot}
-            setInfoNotice={setInfoNotice}
-            onRunCommand={runCommand}
-            onRuleSavedWithPendingReview={() => setPostRuleRescanPrompt(true)}
-          />
-        )}
-
-        {!loading && !loadError && snapshot && view === "settings" && (
-          <SettingsView
-            snapshot={snapshot}
-            destRoot={destRoot}
-            defaultDownloadDir={defaultDownloadDir}
-            isDefaultWatchedOnly={isDefaultWatchedOnly}
-            selectedScanSource={selectedScanSource}
-            setSelectedScanSource={setSelectedScanSource}
-            watchedError={watchedError}
-            setWatchedError={setWatchedError}
-            busyId={busyId}
-            setBusyId={setBusyId}
-            setSnapshot={applySnapshot}
-            setBannerError={setBannerError}
-            setInfoNotice={setInfoNotice}
-            onRunCommand={runCommand}
-            onAddWatchedFolder={handleAddWatchedFolder}
-            onResetWatchedDirs={handleResetWatchedDirs}
-          />
-        )}
         {scanProgress && !scanModalHidden && (
-          <div className="modal-backdrop">
-            <div
-              className="scan-modal"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="scan-modal-title"
-            >
-              <div className="scan-modal-head">
-                <div>
-                  <div className="scan-modal-title-row">
-                    {scanProgress.active ? (
-                      scanProgress.paused ? <IconPause /> : <IconRefresh />
-                    ) : scanProgress.cancelled ? (
-                      <IconAlert />
-                    ) : (
-                      <IconCheck />
-                    )}
-                    <h2 id="scan-modal-title">
-                      {scanProgress.active
-                        ? scanProgress.paused
-                          ? scanProgress.kind === "not_sure"
-                            ? "Re-scan paused"
-                            : "Scan paused"
-                          : scanProgress.kind === "not_sure"
-                            ? "Re-scanning Not sure"
-                            : "Scanning watched folders"
-                        : scanProgress.cancelled
-                          ? scanProgress.kind === "not_sure"
-                            ? "Re-scan stopped"
-                            : "Scan stopped"
-                          : scanProgress.kind === "not_sure"
-                            ? "Re-scan finished"
-                            : "Scan finished"}
-                    </h2>
-                  </div>
-                  <p className="scan-modal-sub">
-                    {scanProgress.source_label ? `Source: ${scanProgress.source_label} · ` : ""}
+          <Modal
+            labelledBy="scan-modal-title"
+            dismissible={true}
+            initialFocusRef={scanModalFocusRef}
+            focusKey={scanProgress.active}
+            onClose={() =>
+              scanProgress.active ? setScanModalHidden(true) : setScanProgress(null)
+            }
+          >
+            <div className="scan-modal-head">
+              <div>
+                <div className="scan-modal-title-row">
+                  {scanProgress.active ? (
+                    scanProgress.paused ? <IconPause /> : <IconRefresh />
+                  ) : scanProgress.cancelled ? (
+                    <IconAlert />
+                  ) : (
+                    <IconCheck />
+                  )}
+                  <h2 id="scan-modal-title">
                     {scanProgress.active
-                      ? scanProgress.total > 0
-                        ? `Batch ${scanProgress.batch_number} · ${scanProgress.current} / ${scanProgress.total}${scanProgress.remaining > 0 ? ` (${scanProgress.remaining} left after this batch)` : ""}`
-                        : "Listing files..."
-                      : formatScanSummary(scanProgress)}
-                  </p>
+                      ? scanProgress.paused
+                        ? scanProgress.kind === "not_sure"
+                          ? "Re-scan paused"
+                          : "Scan paused"
+                        : scanProgress.kind === "not_sure"
+                          ? "Re-scanning Not sure"
+                          : "Scanning watched folders"
+                      : scanProgress.cancelled
+                        ? scanProgress.kind === "not_sure"
+                          ? "Re-scan stopped"
+                          : "Scan stopped"
+                        : scanProgress.kind === "not_sure"
+                          ? "Re-scan finished"
+                          : "Scan finished"}
+                  </h2>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-quiet btn-sm"
-                  aria-label={scanProgress.active ? "Hide scan popup" : "Close scan popup"}
-                  onClick={() =>
-                    scanProgress.active ? setScanModalHidden(true) : setScanProgress(null)
-                  }
-                >
-                  <IconClose />
-                </button>
+                <p className="scan-modal-sub">
+                  {scanProgress.source_label ? `Source: ${scanProgress.source_label} · ` : ""}
+                  {scanProgress.active
+                    ? scanProgress.total > 0
+                      ? `Batch ${scanProgress.batch_number} · ${scanProgress.current} / ${scanProgress.total}${scanProgress.remaining > 0 ? ` (${scanProgress.remaining} left after this batch)` : ""}`
+                      : "Listing files..."
+                    : formatScanSummary(scanProgress)}
+                </p>
               </div>
+              <button
+                type="button"
+                className="btn btn-quiet btn-sm"
+                aria-label={scanProgress.active ? "Hide scan popup" : "Close scan popup"}
+                onClick={() =>
+                  scanProgress.active ? setScanModalHidden(true) : setScanProgress(null)
+                }
+              >
+                <IconClose />
+              </button>
+            </div>
 
-              {scanProgress.active && (
+            {scanProgress.active && (
+              <>
+                <div className="progress-track" aria-hidden="true">
+                  <div
+                    className="progress-fill"
+                    style={{
+                      width:
+                        scanProgress.total > 0
+                          ? `${Math.min(100, Math.round((scanProgress.current / scanProgress.total) * 100))}%`
+                          : "12%",
+                    }}
+                  />
+                </div>
+                {scanProgress.current_file && (
+                  <span className="mono-path scan-current-file" title={scanProgress.current_file}>
+                    {scanProgress.current_file}
+                  </span>
+                )}
+              </>
+            )}
+
+            <div className="scan-modal-stats">
+              <span className="scan-stat-chip scan-stat-sorted">{scanProgress.moved} sorted</span>
+              <span className="scan-stat-chip scan-stat-review">
+                {scanProgress.needs_review} Not sure
+              </span>
+              <span className="scan-stat-chip scan-stat-dup">
+                {scanProgress.duplicate} duplicate
+              </span>
+              {scanProgress.dry_run > 0 && (
+                <span className="scan-stat-chip">{scanProgress.dry_run} previewed</span>
+              )}
+              {!scanProgress.active && scanProgress.remaining > 0 && (
+                <span className="scan-stat-chip">{scanProgress.remaining} left</span>
+              )}
+            </div>
+
+            <label className="scan-modal-option">
+              <input
+                type="checkbox"
+                checked={scanUntilDone}
+                onChange={(e) => void handleToggleScanUntilDone(e.target.checked)}
+              />
+              <span>Scan until done (intervals of 50)</span>
+            </label>
+
+            <div className="scan-modal-actions">
+              {scanProgress.active ? (
                 <>
-                  <div className="progress-track" aria-hidden="true">
-                    <div
-                      className="progress-fill"
-                      style={{
-                        width:
-                          scanProgress.total > 0
-                            ? `${Math.min(100, Math.round((scanProgress.current / scanProgress.total) * 100))}%`
-                            : "12%",
-                      }}
-                    />
-                  </div>
-                  {scanProgress.current_file && (
-                    <span className="mono-path scan-current-file" title={scanProgress.current_file}>
-                      {scanProgress.current_file}
-                    </span>
+                  <button
+                    ref={scanModalFocusRef}
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setScanModalHidden(true)}
+                  >
+                    Hide
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void handleToggleScanPause()}
+                  >
+                    {scanProgress.paused ? <IconPlay /> : <IconPause />}
+                    <span>{scanProgress.paused ? "Resume" : "Pause"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={() => void handleCancelScan()}
+                  >
+                    Stop
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    ref={scanModalFocusRef}
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setScanProgress(null)}
+                  >
+                    Close
+                  </button>
+                  {scanProgress.remaining > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={!snapshot || snapshot.config.paused}
+                      onClick={() =>
+                        void (scanProgress.kind === "not_sure"
+                          ? handleRescanNotSure(true)
+                          : handleScanNow(true, lastScanTarget))
+                      }
+                    >
+                      <IconRefresh />
+                      <span>
+                        {scanUntilDone
+                          ? `${scanProgress.kind === "not_sure" ? "Re-scan" : "Scan"} remaining (${scanProgress.remaining})`
+                          : `${scanProgress.kind === "not_sure" ? "Re-scan" : "Scan"} next 50 (${scanProgress.remaining} left)`}
+                      </span>
+                    </button>
                   )}
                 </>
               )}
-
-              <div className="scan-modal-stats">
-                <span className="scan-stat-chip scan-stat-sorted">{scanProgress.moved} sorted</span>
-                <span className="scan-stat-chip scan-stat-review">
-                  {scanProgress.needs_review} Not sure
-                </span>
-                <span className="scan-stat-chip scan-stat-dup">
-                  {scanProgress.duplicate} duplicate
-                </span>
-                {scanProgress.dry_run > 0 && (
-                  <span className="scan-stat-chip">{scanProgress.dry_run} previewed</span>
-                )}
-                {!scanProgress.active && scanProgress.remaining > 0 && (
-                  <span className="scan-stat-chip">{scanProgress.remaining} left</span>
-                )}
-              </div>
-
-              <label className="scan-modal-option">
-                <input
-                  type="checkbox"
-                  checked={scanUntilDone}
-                  onChange={(e) => void handleToggleScanUntilDone(e.target.checked)}
-                />
-                <span>Scan until done (intervals of 50)</span>
-              </label>
-
-              <div className="scan-modal-actions">
-                {scanProgress.active ? (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setScanModalHidden(true)}
-                    >
-                      Hide
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void handleToggleScanPause()}
-                    >
-                      {scanProgress.paused ? <IconPlay /> : <IconPause />}
-                      <span>{scanProgress.paused ? "Resume" : "Pause"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-danger"
-                      onClick={() => void handleCancelScan()}
-                    >
-                      Stop
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setScanProgress(null)}
-                    >
-                      Close
-                    </button>
-                    {scanProgress.remaining > 0 && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        disabled={!snapshot || snapshot.config.paused}
-                        onClick={() =>
-                          void (scanProgress.kind === "not_sure"
-                            ? handleRescanNotSure(true)
-                            : handleScanNow(true, lastScanTarget))
-                        }
-                      >
-                        <IconRefresh />
-                        <span>
-                          {scanUntilDone
-                            ? `${scanProgress.kind === "not_sure" ? "Re-scan" : "Scan"} remaining (${scanProgress.remaining})`
-                            : `${scanProgress.kind === "not_sure" ? "Re-scan" : "Scan"} next 50 (${scanProgress.remaining} left)`}
-                        </span>
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
             </div>
-          </div>
+          </Modal>
         )}
 
         {createFolderModal && (
-          <div className="modal-backdrop">
+          <Modal
+            labelledBy="create-folder-modal-title"
+            dismissible={!busyId}
+            initialFocusRef={createFolderInputRef}
+            onClose={() => {
+              setCreateFolderModal(null);
+              setCreateFolderError(null);
+            }}
+          >
             <form
-              className="scan-modal"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="create-folder-modal-title"
+              className="scan-modal-form"
               onSubmit={(e) => void handleConfirmCreateFolderModal(e)}
             >
               <div className="scan-modal-head">
@@ -1264,7 +1358,7 @@ export default function App() {
                 </button>
               </div>
             </form>
-          </div>
+          </Modal>
         )}
 
         <datalist id="subject-folders-list">
@@ -1273,6 +1367,18 @@ export default function App() {
           ))}
         </datalist>
       </main>
+
+      <StatusRail
+        snapshot={snapshot}
+        statusTitle={statusTitle}
+        reviewEntries={reviewEntries}
+        busyId={busyId}
+        hopping={railHopping}
+        onHopEnd={() => setRailHopping(false)}
+        onTogglePause={togglePause}
+        onOpenReview={() => setView("review")}
+        onOpenSettings={() => setView("settings")}
+      />
     </div>
   );
 }

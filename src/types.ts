@@ -181,3 +181,10 @@ export function formatIpcError(err: unknown): string {
   }
   return "Something went wrong. Check folder permissions and try again.";
 }
+
+export function ipcErrorKind(err: unknown): string | null {
+  if (err && typeof err === "object" && "kind" in err && typeof err.kind === "string") {
+    return err.kind;
+  }
+  return null;
+}
