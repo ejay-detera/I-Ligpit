@@ -139,6 +139,7 @@ fn reconcile_disk_entries(
                 undone: false,
                 user_dropped: false,
                 from_disk: true,
+                suggested_folders: Vec::new(),
             });
         }
     }
@@ -160,6 +161,7 @@ fn reconcile_disk_entries(
                 undone: false,
                 user_dropped: false,
                 from_disk: true,
+                suggested_folders: Vec::new(),
             });
         }
     }
@@ -891,10 +893,7 @@ fn start_background_scan(
                     }
                 };
 
-                let needs_content = matches!(
-                    classifier::classify_file(&file, &rules, None),
-                    classifier::ClassifyOutcome::NotSure { .. }
-                );
+                let needs_content = classifier::needs_content_extraction(&file, &rules);
                 let is_known_dup = if kind_owned == "watched"
                     && let Some(ref h) = hash_opt
                 {
@@ -2366,10 +2365,7 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                     continue;
                 }
             };
-            let needs_content = matches!(
-                classifier::classify_file(&path, &rules, None),
-                classifier::ClassifyOutcome::NotSure { .. }
-            );
+            let needs_content = classifier::needs_content_extraction(&path, &rules);
             let extracted = if needs_content {
                 extractor::extract_text_for_file(&path)
             } else {
@@ -3083,6 +3079,7 @@ mod tests {
             undone: false,
             user_dropped: false,
             from_disk: false,
+            suggested_folders: Vec::new(),
         };
         let disk_ns = vec![
             DiskFileItem {

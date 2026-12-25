@@ -30,6 +30,8 @@ pub struct HistoryEntry {
     pub user_dropped: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub from_disk: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested_folders: Vec<String>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -101,6 +103,7 @@ mod tests {
             undone: false,
             user_dropped: false,
             from_disk: false,
+            suggested_folders: Vec::new(),
         });
         assert_eq!(store.pending_review_count(), 1);
         store.save(&file).unwrap();
