@@ -313,6 +313,7 @@ struct CoreState {
     scan_cancel: Arc<AtomicBool>,
     scan_paused: Arc<AtomicBool>,
     scan_auto_continue: Arc<AtomicBool>,
+    in_flight_paths: watcher::InFlightSet,
     dry_run_seen: HashSet<String>,
     not_sure_seen: HashSet<String>,
     cached_pending_review: usize,
@@ -693,7 +694,7 @@ fn start_background_scan(
     target_dir: Option<String>,
 ) -> AppResult<ScanProgress> {
     let kind_owned = kind.to_string();
-    let (scan_in_flight, scan_cancel, scan_paused, scan_auto_continue, resolved_dirs, source_label) = {
+    let (scan_in_flight, scan_cancel, scan_paused, scan_auto_continue, in_flight_paths, resolved_dirs, source_label) = {
         let managed = app.state::<ManagedState>();
         let mut guard = managed
             .0
@@ -720,6 +721,7 @@ fn start_background_scan(
             guard.scan_cancel.clone(),
             guard.scan_paused.clone(),
             guard.scan_auto_continue.clone(),
+            guard.in_flight_paths.clone(),
             dirs,
             label,
         )
@@ -882,6 +884,11 @@ fn start_background_scan(
                 progress.current_file = Some(file_label);
                 progress.auto_continue = scan_auto_continue.load(Ordering::SeqCst);
                 let _ = app_handle.emit("iligpit://scan-progress", &progress);
+
+                let Some(_in_flight_guard) = in_flight_paths.try_acquire(&file) else {
+                    progress.current = idx + 1;
+                    continue;
+                };
 
                 if !file.is_file() || watcher::should_ignore_file(&file) {
                     if kind_owned == "not_sure" {
@@ -1107,12 +1114,12 @@ fn start_background_scan(
 }
 
 fn run_drop_batch(app: AppHandle, raw_paths: Vec<PathBuf>) {
-    let in_flight = {
+    let (in_flight, in_flight_paths) = {
         let managed = app.state::<ManagedState>();
         let Ok(guard) = managed.0.lock() else {
             return;
         };
-        guard.drop_in_flight.clone()
+        (guard.drop_in_flight.clone(), guard.in_flight_paths.clone())
     };
 
     if in_flight.swap(true, Ordering::SeqCst) {
@@ -1137,7 +1144,16 @@ fn run_drop_batch(app: AppHandle, raw_paths: Vec<PathBuf>) {
             (acc, sum, guard.config.rules.clone())
         };
 
-        let prepared = prepare_drop_batch(&accepted, &rules_snapshot, extractor::extract_text_for_file);
+        let mut claim_guards = Vec::new();
+        let mut claimed_paths = Vec::new();
+        for path in accepted {
+            if let Some(guard) = in_flight_paths.try_acquire(&path) {
+                claim_guards.push(guard);
+                claimed_paths.push(path);
+            }
+        }
+
+        let prepared = prepare_drop_batch(&claimed_paths, &rules_snapshot, extractor::extract_text_for_file);
 
         let mut new_entries = Vec::new();
         let mut persist_err = None;
@@ -1204,6 +1220,7 @@ fn run_drop_batch(app: AppHandle, raw_paths: Vec<PathBuf>) {
         if let (Some(snap), Some(mui)) = (snap_out, mascot_ui_out) {
             broadcast_state(&app, &snap, &mui);
         }
+        drop(claim_guards);
         let _ = app.emit("iligpit://drop-batch-result", &summary);
         let _ = app.emit("iligpit://mascot-scanning", false);
         in_flight.store(false, Ordering::SeqCst);
@@ -2486,13 +2503,104 @@ fn build_tray(
     })
 }
 
+const LOCKED_RETRY_BACKOFF_SECS: [u64; 3] = [2, 10, 30];
+const MAX_RETRY_QUEUE_LEN: usize = 128;
+
+struct RetryQueue {
+    items: Vec<(String, PathBuf, usize, std::time::Instant)>,
+}
+
+impl RetryQueue {
+    fn new() -> Self {
+        Self { items: Vec::new() }
+    }
+
+    fn schedule(&mut self, path: PathBuf, attempt: usize, now: std::time::Instant) -> bool {
+        let Some(&delay_secs) = LOCKED_RETRY_BACKOFF_SECS.get(attempt) else {
+            return false;
+        };
+        let next_attempt = attempt + 1;
+        let key = normalized_path_key(&path);
+        if let Some(existing) = self.items.iter_mut().find(|(k, _, _, _)| k == &key) {
+            existing.2 = existing.2.max(next_attempt);
+            existing.3 = now + Duration::from_secs(delay_secs);
+            return true;
+        }
+        if self.items.len() >= MAX_RETRY_QUEUE_LEN {
+            self.items.remove(0);
+        }
+        self.items
+            .push((key, path, next_attempt, now + Duration::from_secs(delay_secs)));
+        true
+    }
+
+    fn next_wait(&self, now: std::time::Instant) -> Option<Duration> {
+        self.items
+            .iter()
+            .map(|(_, _, _, due)| due.saturating_duration_since(now))
+            .min()
+    }
+
+    fn pop_due(&mut self, now: std::time::Instant) -> Option<(PathBuf, usize)> {
+        let pos = self.items.iter().position(|(_, _, _, due)| *due <= now)?;
+        let (_, path, attempt, _) = self.items.remove(pos);
+        Some((path, attempt))
+    }
+}
+
 fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
     thread::spawn(move || {
         set_below_normal_thread_priority();
-        while let Ok(path) = rx.recv() {
-            match watcher::wait_until_stable(&path, 8, Duration::from_millis(250)) {
+        let mut retries = RetryQueue::new();
+
+        loop {
+            let now = std::time::Instant::now();
+            let next_job = if let Some((path, attempt)) = retries.pop_due(now) {
+                Some((path, attempt))
+            } else if let Some(wait) = retries.next_wait(now) {
+                match rx.recv_timeout(wait.min(Duration::from_millis(250))) {
+                    Ok(path) => Some((path, 0)),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(path) => Some((path, 0)),
+                    Err(_) => return,
+                }
+            };
+
+            let Some((path, attempt)) = next_job else {
+                continue;
+            };
+
+            let in_flight_paths = {
+                let managed = app.state::<ManagedState>();
+                let Ok(guard) = managed.0.lock() else {
+                    continue;
+                };
+                guard.in_flight_paths.clone()
+            };
+
+            let Some(_in_flight_guard) = in_flight_paths.try_acquire(&path) else {
+                continue;
+            };
+
+            match watcher::wait_until_stable(&path, 2, Duration::from_millis(150)) {
                 Ok(()) => {}
                 Err(AppError::FileNotFound(_)) => continue,
+                Err(AppError::FileLocked(_)) => {
+                    if !retries.schedule(path.clone(), attempt, std::time::Instant::now()) {
+                        let _ = app.emit(
+                            "iligpit://error",
+                            AppError::FileLocked(format!(
+                                "File remained locked after retries: {}",
+                                path.display()
+                            )),
+                        );
+                    }
+                    continue;
+                }
                 Err(err) => {
                     let _ = app.emit("iligpit://error", err);
                     continue;
@@ -2571,6 +2679,18 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                             .map(|s| (entry, s, guard.mascot_ui_state()))
                     }
                     Ok(None) => None,
+                    Err(AppError::FileLocked(_)) => {
+                        if !retries.schedule(path.clone(), attempt, std::time::Instant::now()) {
+                            let _ = app.emit(
+                                "iligpit://error",
+                                AppError::FileLocked(format!(
+                                    "File remained locked after retries: {}",
+                                    path.display()
+                                )),
+                            );
+                        }
+                        None
+                    }
                     Err(err) => {
                         let _ = app.emit("iligpit://error", err);
                         None
@@ -3199,6 +3319,7 @@ pub fn run() {
                 scan_cancel: Arc::new(AtomicBool::new(false)),
                 scan_paused: Arc::new(AtomicBool::new(false)),
                 scan_auto_continue: Arc::new(AtomicBool::new(false)),
+                in_flight_paths: watcher::InFlightSet::default(),
                 dry_run_seen: HashSet::new(),
                 not_sure_seen: HashSet::new(),
                 cached_pending_review: initial_pending_review,
@@ -3510,6 +3631,28 @@ mod tests {
         assert_eq!(combined.len(), 2);
         assert_eq!(combined[0].id, "disk-review-newest.pdf");
         assert_eq!(combined[1].id, "evt-older");
+    }
+
+    #[test]
+    fn retry_queue_schedules_exponential_backoff_and_caps_at_three_retries() {
+        let mut q = RetryQueue::new();
+        let t0 = std::time::Instant::now();
+        let p = PathBuf::from(r"C:\Downloads\locked.pdf");
+
+        assert!(q.schedule(p.clone(), 0, t0));
+        assert!(q.pop_due(t0 + Duration::from_secs(1)).is_none());
+        let (p1, next1) = q.pop_due(t0 + Duration::from_secs(2)).unwrap();
+        assert_eq!((p1, next1), (p.clone(), 1));
+
+        assert!(q.schedule(p.clone(), next1, t0));
+        let (_, next2) = q.pop_due(t0 + Duration::from_secs(10)).unwrap();
+        assert_eq!(next2, 2);
+
+        assert!(q.schedule(p.clone(), next2, t0));
+        let (_, next3) = q.pop_due(t0 + Duration::from_secs(30)).unwrap();
+        assert_eq!(next3, 3);
+
+        assert!(!q.schedule(p, next3, t0));
     }
 
     #[test]

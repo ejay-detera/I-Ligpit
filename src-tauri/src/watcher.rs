@@ -1,10 +1,14 @@
+use crate::config::normalized_path_key;
 use crate::error::{AppError, AppResult};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use std::fs::File;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const DEBOUNCE_WINDOW: Duration = Duration::from_millis(400);
 
 const INCOMPLETE_EXTENSIONS: &[&str] = &[
     "crdownload",
@@ -14,9 +18,87 @@ const INCOMPLETE_EXTENSIONS: &[&str] = &[
     "partial",
     "download",
     "aria2",
+    "fdmdownload",
+    "tdownload",
+    "idm",
+    "bc!",
+    "!ut",
+    "!qb",
+    "filepart",
 ];
 
 const IGNORED_FILENAMES: &[&str] = &["desktop.ini", "thumbs.db", ".ds_store"];
+
+#[derive(Clone, Default)]
+pub struct InFlightSet {
+    paths: Arc<Mutex<HashSet<String>>>,
+}
+
+pub struct InFlightGuard {
+    key: String,
+    paths: Arc<Mutex<HashSet<String>>>,
+}
+
+impl InFlightSet {
+    pub fn try_acquire(&self, path: &Path) -> Option<InFlightGuard> {
+        let key = normalized_path_key(path);
+        let mut guard = self.paths.lock().ok()?;
+        if !guard.insert(key.clone()) {
+            return None;
+        }
+        Some(InFlightGuard {
+            key,
+            paths: Arc::clone(&self.paths),
+        })
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.paths.lock() {
+            guard.remove(&self.key);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct DebounceMap {
+    pending: HashMap<String, (PathBuf, Instant)>,
+}
+
+impl DebounceMap {
+    pub fn record(&mut self, path: PathBuf, now: Instant, delay: Duration) {
+        let key = normalized_path_key(&path);
+        self.pending.insert(key, (path, now + delay));
+    }
+
+    pub fn next_wait(&self, now: Instant) -> Option<Duration> {
+        self.pending
+            .values()
+            .map(|(_, due)| due.saturating_duration_since(now))
+            .min()
+    }
+
+    pub fn pop_ready(&mut self, now: Instant) -> Vec<PathBuf> {
+        let ready_keys: Vec<String> = self
+            .pending
+            .iter()
+            .filter(|(_, (_, due))| *due <= now)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut out = Vec::with_capacity(ready_keys.len());
+        for key in ready_keys {
+            if let Some((path, _)) = self.pending.remove(&key) {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+}
 
 pub fn should_ignore_file(path: &Path) -> bool {
     let Some(name_os) = path.file_name() else {
@@ -33,6 +115,23 @@ pub fn should_ignore_file(path: &Path) -> bool {
             INCOMPLETE_EXTENSIONS.contains(&ext.as_str())
         })
         .unwrap_or(false)
+}
+
+fn can_open_finished(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // share_mode(0) rejects active write handles even when FILE_SHARE_READ is set.
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::File::open(path).is_ok()
+    }
 }
 
 pub fn wait_until_stable(path: &Path, attempts: usize, interval: Duration) -> AppResult<()> {
@@ -61,7 +160,7 @@ pub fn wait_until_stable(path: &Path, attempts: usize, interval: Duration) -> Ap
             }
         };
         let len = meta.len();
-        let readable = File::open(path).is_ok();
+        let readable = can_open_finished(path);
         if readable && prev_len == Some(len) {
             return Ok(());
         }
@@ -109,15 +208,36 @@ pub fn start_watcher(dirs: &[PathBuf], ready_tx: Sender<PathBuf>) -> AppResult<R
     }
 
     thread::spawn(move || {
-        while let Ok(Ok(event)) = raw_rx.recv() {
-            if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_)) {
-                continue;
-            }
-            for path in event.paths {
-                if !path.is_file() || should_ignore_file(&path) {
-                    continue;
+        let mut debouncer = DebounceMap::default();
+        loop {
+            let now = Instant::now();
+            let recv_res = if let Some(wait) = debouncer.next_wait(now) {
+                raw_rx.recv_timeout(wait.min(Duration::from_millis(100)))
+            } else {
+                match raw_rx.recv() {
+                    Ok(ev) => Ok(ev),
+                    Err(_) => Err(RecvTimeoutError::Disconnected),
                 }
-                if ready_tx.send(path).is_err() {
+            };
+
+            match recv_res {
+                Ok(Ok(event)) => {
+                    if matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_)) {
+                        let event_now = Instant::now();
+                        for path in event.paths {
+                            if !should_ignore_file(&path) {
+                                debouncer.record(path, event_now, DEBOUNCE_WINDOW);
+                            }
+                        }
+                    }
+                }
+                Ok(Err(_)) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+
+            let flush_now = Instant::now();
+            for path in debouncer.pop_ready(flush_now) {
+                if path.is_file() && !should_ignore_file(&path) && ready_tx.send(path).is_err() {
                     return;
                 }
             }
@@ -140,6 +260,11 @@ mod tests {
             "video.mp4.part",
             "file.tmp",
             "dl.opdownload",
+            "setup.fdmdownload",
+            "archive.tdownload",
+            "iso.idm",
+            "torrent.!qb",
+            "movie.bc!",
             "~$report.docx",
             "desktop.ini",
             "Thumbs.db",
@@ -149,6 +274,34 @@ mod tests {
         }
         assert!(!should_ignore_file(Path::new("IT-301_lecture.pdf")));
         assert!(!should_ignore_file(Path::new("Screenshot 2026-12-24.png")));
+    }
+
+    #[test]
+    fn in_flight_set_prevents_concurrent_claims_and_releases_on_drop() {
+        let set = InFlightSet::default();
+        let p = Path::new(r"C:\Downloads\Notes.pdf");
+        let p_alt = Path::new(r"\\?\c:\downloads\notes.pdf");
+
+        let guard = set.try_acquire(p).expect("first acquire should succeed");
+        assert!(set.try_acquire(p_alt).is_none());
+        drop(guard);
+        assert!(set.try_acquire(p_alt).is_some());
+    }
+
+    #[test]
+    fn debounce_map_coalesces_bursts_for_same_normalized_path() {
+        let mut map = DebounceMap::default();
+        let t0 = Instant::now();
+        map.record(PathBuf::from(r"C:\Downloads\a.pdf"), t0, Duration::from_millis(400));
+        map.record(
+            PathBuf::from(r"c:\downloads\A.PDF"),
+            t0 + Duration::from_millis(200),
+            Duration::from_millis(400),
+        );
+        assert!(map.pop_ready(t0 + Duration::from_millis(450)).is_empty());
+        let ready = map.pop_ready(t0 + Duration::from_millis(650));
+        assert_eq!(ready.len(), 1);
+        assert!(map.is_empty());
     }
 
     #[test]
