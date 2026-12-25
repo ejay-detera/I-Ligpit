@@ -3,6 +3,7 @@ import { HistoryEntry } from "../types";
 import {
   inferTopicSuggestion,
   isValidFolderSuggestion,
+  resolveLearnKeyword,
   suggestKeywordClient,
 } from "./viewUtils";
 
@@ -33,6 +34,25 @@ describe("suggestKeywordClient", () => {
     expect(suggestKeywordClient("draft2_contract.docx")).toBe("contract");
     expect(suggestKeywordClient("pxl_2026_biology.jpg")).toBe("biology");
     expect(suggestKeywordClient("CS 204 Lab.pdf")).toBe("cs-204");
+    expect(suggestKeywordClient("E-jay-Detera-Resume.pdf")).toBe("resume");
+    expect(suggestKeywordClient("DEC 2026 Payout_Allowance.xlsx")).toBe("payout");
+    expect(suggestKeywordClient("Gemini_Generated_Gif_4eu6764eu6764eu6.gif")).not.toBe(
+      "4eu6764eu6764eu6",
+    );
+  });
+});
+
+describe("resolveLearnKeyword", () => {
+  it("prefers the typed folder token when it appears in selected filenames", () => {
+    const entries = [makeEntry("E-jay-Detera-Resume.pdf")];
+    expect(resolveLearnKeyword("Resume", entries, "jay")).toBe("resume");
+    expect(resolveLearnKeyword("Resumes", entries, "jay")).toBe("resume");
+  });
+
+  it("falls back cleanly when folder does not appear in filenames or is too short", () => {
+    const entries = [makeEntry("IMG_001.png")];
+    expect(resolveLearnKeyword("Physics", entries, null)).toBe("physics");
+    expect(resolveLearnKeyword("X", entries, null)).toBeNull();
   });
 });
 

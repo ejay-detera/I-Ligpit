@@ -226,17 +226,73 @@ fn cleaned_keywords(rule: &SubjectRule) -> Vec<String> {
         .collect()
 }
 
+const MONTH_TOKENS: &[&str] = &[
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+];
+
+const TOPIC_KEYWORDS: &[&str] = &[
+    "resume",
+    "resumes",
+    "cv",
+    "certificate",
+    "certificates",
+    "cert",
+    "diploma",
+    "receipt",
+    "receipts",
+    "invoice",
+    "invoices",
+    "billing",
+    "syllabus",
+    "lecture",
+    "lectures",
+    "midterm",
+    "quiz",
+    "exam",
+    "assignment",
+    "homework",
+    "notes",
+    "report",
+    "thesis",
+    "worksheet",
+    "slides",
+    "transcript",
+    "contract",
+    "payroll",
+    "payslip",
+    "payout",
+    "audit",
+    "tax",
+    "schedule",
+];
+
+fn is_month_token(tok: &str) -> bool {
+    MONTH_TOKENS.contains(&tok)
+}
+
 fn is_course_code_pair(alpha: &str, digits: &str) -> bool {
     let a_len = alpha.len();
     let d_len = digits.len();
     if !(2..=5).contains(&a_len) || !(2..=4).contains(&d_len) {
         return false;
     }
-    if !alpha.chars().all(|c| c.is_ascii_alphabetic()) || is_keyword_stopword(alpha) {
+    if !alpha.chars().all(|c| c.is_ascii_alphabetic())
+        || is_keyword_stopword(alpha)
+        || is_month_token(alpha)
+    {
         return false;
     }
     let core_digits = digits.strip_suffix(|c: char| c.is_ascii_alphabetic()).unwrap_or(digits);
     !core_digits.is_empty() && core_digits.chars().all(|c| c.is_ascii_digit())
+}
+
+fn is_compact_course_code(tok: &str) -> bool {
+    let bytes = tok.as_bytes();
+    let alpha_end = bytes.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+    if alpha_end == 0 || alpha_end == bytes.len() {
+        return false;
+    }
+    is_course_code_pair(&tok[..alpha_end], &tok[alpha_end..])
 }
 
 pub fn suggest_keyword_from_filename(file_name: &str) -> Option<String> {
@@ -252,16 +308,19 @@ pub fn suggest_keyword_from_filename(file_name: &str) -> Option<String> {
 
     for i in 0..raw_tokens.len() {
         let tok = &raw_tokens[i];
-        if tok.chars().count() >= 3
-            && tok.chars().any(|c| c.is_alphabetic())
-            && tok.chars().any(|c| c.is_ascii_digit())
-            && !is_keyword_stopword(tok)
-        {
+        if is_compact_course_code(tok) {
             return Some(tok.clone());
         }
         if i + 1 < raw_tokens.len() && is_course_code_pair(tok, &raw_tokens[i + 1]) {
             return Some(format!("{tok}-{}", raw_tokens[i + 1]));
         }
+    }
+
+    if let Some(topic) = raw_tokens
+        .iter()
+        .find(|t| TOPIC_KEYWORDS.contains(&t.as_str()))
+    {
+        return Some(topic.clone());
     }
 
     raw_tokens
@@ -775,6 +834,18 @@ mod tests {
         assert_eq!(
             suggest_keyword_from_filename("résumé_2026.pdf"),
             Some("résumé".to_string())
+        );
+        assert_eq!(
+            suggest_keyword_from_filename("E-jay-Detera-Resume.pdf"),
+            Some("resume".to_string())
+        );
+        assert_eq!(
+            suggest_keyword_from_filename("DEC 2026 Payout_Allowance.xlsx"),
+            Some("payout".to_string())
+        );
+        assert_ne!(
+            suggest_keyword_from_filename("Gemini_Generated_Gif_4eu6764eu6764eu6.gif").as_deref(),
+            Some("4eu6764eu6764eu6")
         );
     }
 
