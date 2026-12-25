@@ -24,6 +24,8 @@ export interface CreateFolderModalState {
   targetName: string;
   entries: HistoryEntry[];
   learnKeyword: string | null;
+  baseLearnKeyword?: string | null;
+  learnKeywordEdited?: boolean;
   saveRule: boolean;
   sourceKey: string;
   onSuccess?: () => void;
@@ -81,29 +83,109 @@ const RESERVED_WIN_NAMES = new Set([
   "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ]);
 
+const MONTH_TOKENS = new Set([
+  "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+]);
+
+const TOPIC_KEYWORDS = new Set([
+  "resume",
+  "resumes",
+  "cv",
+  "certificate",
+  "certificates",
+  "cert",
+  "diploma",
+  "receipt",
+  "receipts",
+  "invoice",
+  "invoices",
+  "billing",
+  "syllabus",
+  "lecture",
+  "lectures",
+  "midterm",
+  "quiz",
+  "exam",
+  "assignment",
+  "homework",
+  "notes",
+  "report",
+  "thesis",
+  "worksheet",
+  "slides",
+  "transcript",
+  "contract",
+  "payroll",
+  "payslip",
+  "payout",
+  "audit",
+  "tax",
+  "schedule",
+]);
+
 function isCourseCodePair(alpha: string, digits: string): boolean {
-  if (!/^[a-z]{2,5}$/.test(alpha) || isKeywordStopword(alpha)) return false;
+  if (!/^[a-z]{2,5}$/.test(alpha) || isKeywordStopword(alpha) || MONTH_TOKENS.has(alpha)) {
+    return false;
+  }
   return /^\d{2,4}[a-z]?$/.test(digits);
 }
 
-export function suggestKeywordClient(fileName: string): string | null {
+function isCompactCourseCode(tok: string): boolean {
+  const m = /^([a-z]{2,5})(\d{2,4}[a-z]?)$/.exec(tok);
+  if (!m) return false;
+  return isCourseCodePair(m[1], m[2]);
+}
+
+function filenameTokens(fileName: string): string[] {
   const dot = fileName.lastIndexOf(".");
   const stem = (dot > 0 ? fileName.slice(0, dot) : fileName).toLowerCase();
-  const rawTokens = stem.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return stem.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+export function suggestKeywordClient(fileName: string): string | null {
+  const rawTokens = filenameTokens(fileName);
   for (let i = 0; i < rawTokens.length; i++) {
     const tok = rawTokens[i];
-    if (tok.length >= 3 && /\p{L}/u.test(tok) && /\d/.test(tok) && !isKeywordStopword(tok)) {
+    if (isCompactCourseCode(tok)) {
       return tok;
     }
     if (i + 1 < rawTokens.length && isCourseCodePair(tok, rawTokens[i + 1])) {
       return `${tok}-${rawTokens[i + 1]}`;
     }
   }
+  const topic = rawTokens.find((t) => TOPIC_KEYWORDS.has(t));
+  if (topic) return topic;
+
   return (
     rawTokens.find(
       (t) => t.length >= 3 && !/^\d+$/.test(t) && !isKeywordStopword(t),
     ) ?? null
   );
+}
+
+export function resolveLearnKeyword(
+  targetFolder: string,
+  entries: HistoryEntry[],
+  fallbackKeyword: string | null,
+): string | null {
+  const cleanFolder = targetFolder.trim().toLowerCase();
+  if (cleanFolder.length >= 2) {
+    const folderTokens = cleanFolder.split(/[^\p{L}\p{N}]+/u).filter((t) => t.length >= 2);
+    const fileTokList: string[] = [];
+    for (const entry of entries) {
+      fileTokList.push(...filenameTokens(entry.file_name));
+    }
+    for (const fTok of folderTokens) {
+      const matched = fileTokList.find(
+        (t) => t === fTok || `${t}s` === fTok || `${fTok}s` === t,
+      );
+      if (matched) return matched;
+    }
+  }
+  if (fallbackKeyword && fallbackKeyword.trim().length >= 2) {
+    return fallbackKeyword.trim().toLowerCase();
+  }
+  return cleanFolder.length >= 2 ? cleanFolder : null;
 }
 
 export function inferTopicSuggestion(entries: HistoryEntry[]): string | null {

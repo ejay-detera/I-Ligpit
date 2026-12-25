@@ -55,6 +55,7 @@ import {
   CreateFolderModalState,
   EMPTY_DRAFT,
   isValidFolderSuggestion,
+  resolveLearnKeyword,
   RuleDraft,
   sameWinPath,
 } from "./views/viewUtils";
@@ -454,7 +455,16 @@ export default function App() {
 
   function openCreateFolderModal(next: CreateFolderModalState) {
     setCreateFolderError(null);
-    setCreateFolderModal(next);
+    const resolvedKw =
+      next.mode === "review"
+        ? resolveLearnKeyword(next.targetName, next.entries, next.learnKeyword)
+        : null;
+    setCreateFolderModal({
+      ...next,
+      learnKeyword: resolvedKw,
+      baseLearnKeyword: next.learnKeyword,
+      learnKeywordEdited: false,
+    });
   }
 
   function handleSaveRuleFromSelection(nextDraft: RuleDraft) {
@@ -496,10 +506,12 @@ export default function App() {
         return;
       }
 
-      const learnKw =
-        createFolderModal.saveRule && createFolderModal.learnKeyword
-          ? createFolderModal.learnKeyword
-          : null;
+      const rawLearnKw = createFolderModal.learnKeyword?.trim() ?? "";
+      if (createFolderModal.saveRule && rawLearnKw.length < 2) {
+        setCreateFolderError("Enter a rule keyword (at least 2 characters), or uncheck saving a rule.");
+        return;
+      }
+      const learnKw = createFolderModal.saveRule ? rawLearnKw : null;
       const res = await invoke<BatchAssignResult>("assign_not_sure_batch", {
         items: createFolderModal.entries.map((item) => ({
           entry_id: item.id,
@@ -1291,9 +1303,19 @@ export default function App() {
                   aria-invalid={Boolean(createFolderError)}
                   value={createFolderModal.targetName}
                   onChange={(e) => {
-                    setCreateFolderModal((prev) =>
-                      prev ? { ...prev, targetName: e.target.value } : prev,
-                    );
+                    const nextTarget = e.target.value;
+                    setCreateFolderModal((prev) => {
+                      if (!prev) return prev;
+                      const nextKw =
+                        prev.mode === "review" && !prev.learnKeywordEdited
+                          ? resolveLearnKeyword(
+                              nextTarget,
+                              prev.entries,
+                              prev.baseLearnKeyword ?? null,
+                            )
+                          : prev.learnKeyword;
+                      return { ...prev, targetName: nextTarget, learnKeyword: nextKw };
+                    });
                     setCreateFolderError(null);
                   }}
                 />
@@ -1313,23 +1335,49 @@ export default function App() {
                 )}
               </div>
 
-              {createFolderModal.mode === "review" && createFolderModal.learnKeyword && (
-                <label className="scan-modal-option">
-                  <input
-                    type="checkbox"
-                    checked={createFolderModal.saveRule}
-                    onChange={(e) =>
-                      setCreateFolderModal((prev) =>
-                        prev ? { ...prev, saveRule: e.target.checked } : prev,
-                      )
-                    }
-                  />
-                  <span>
-                    Also save rule for &ldquo;{createFolderModal.learnKeyword}&rdquo; so future
-                    files sort here
-                  </span>
-                </label>
-              )}
+              {createFolderModal.mode === "review" &&
+                (createFolderModal.saveRule ||
+                  createFolderModal.learnKeyword !== null ||
+                  createFolderModal.targetName.trim().length >= 2) && (
+                  <>
+                    <label className="scan-modal-option">
+                      <input
+                        type="checkbox"
+                        checked={createFolderModal.saveRule}
+                        onChange={(e) =>
+                          setCreateFolderModal((prev) =>
+                            prev ? { ...prev, saveRule: e.target.checked } : prev,
+                          )
+                        }
+                      />
+                      <span>
+                        Also save rule for &ldquo;
+                        {createFolderModal.learnKeyword?.trim() || "..."}
+                        &rdquo; so future files sort here
+                      </span>
+                    </label>
+                    {createFolderModal.saveRule && (
+                      <div className="field">
+                        <label htmlFor="create-folder-keyword-input">Rule keyword</label>
+                        <input
+                          id="create-folder-keyword-input"
+                          className="input"
+                          placeholder="e.g. resume"
+                          value={createFolderModal.learnKeyword ?? ""}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCreateFolderModal((prev) =>
+                              prev
+                                ? { ...prev, learnKeyword: val, learnKeywordEdited: true }
+                                : prev,
+                            );
+                            setCreateFolderError(null);
+                          }}
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
 
               {createFolderError && (
                 <p className="inline-error" role="alert">
