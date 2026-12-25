@@ -115,14 +115,24 @@ impl HashIndex {
         }
     }
 
-    pub fn remove_under_dir(&mut self, dir: &Path) {
-        let dir_key = normalized_path_key(dir);
-        let prefix = format!("{dir_key}\\");
+    pub fn matching_keys<F>(&self, mut predicate: F) -> std::collections::HashSet<String>
+    where
+        F: FnMut(&Path) -> bool,
+    {
+        self.entries
+            .values()
+            .flatten()
+            .filter(|p| predicate(p))
+            .map(|p| normalized_path_key(p))
+            .collect()
+    }
+
+    pub fn remove_matching<F>(&mut self, mut predicate: F)
+    where
+        F: FnMut(&Path) -> bool,
+    {
         self.entries.retain(|_, paths| {
-            paths.retain(|p| {
-                let key = normalized_path_key(p);
-                key != dir_key && !key.starts_with(&prefix)
-            });
+            paths.retain(|p| !predicate(p));
             !paths.is_empty()
         });
     }

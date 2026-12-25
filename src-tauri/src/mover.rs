@@ -1160,6 +1160,21 @@ pub fn inspect_subject_folder(name: &str, config: &AppConfig) -> AppResult<Subje
     })
 }
 
+fn path_is_inside_dir(candidate: &Path, dir_keys: &[String]) -> bool {
+    let raw_key = normalized_path_key(candidate);
+    let canon_key = fs::canonicalize(candidate)
+        .map(|p| normalized_path_key(&p))
+        .ok();
+    dir_keys.iter().any(|dir_key| {
+        let prefix = format!("{dir_key}\\");
+        raw_key == *dir_key
+            || raw_key.starts_with(&prefix)
+            || canon_key
+                .as_ref()
+                .is_some_and(|ck| ck == dir_key || ck.starts_with(&prefix))
+    })
+}
+
 pub fn delete_subject_folder_with<F>(
     name: &str,
     config: &AppConfig,
@@ -1171,16 +1186,30 @@ where
     F: FnOnce(&Path) -> AppResult<()>,
 {
     let (clean, target) = validate_subject_folder_target(name, config)?;
+    let dir_keys = vec![
+        normalized_path_key(&target),
+        normalized_path_key(&config.destination_root.join(&clean)),
+    ];
+    let affected_entry_indices: Vec<usize> = history
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            !entry.undone
+                && entry.status != ActionStatus::DryRun
+                && path_is_inside_dir(&entry.destination_path, &dir_keys)
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+    let pre_hash_keys = hash_index.matching_keys(|p| path_is_inside_dir(p, &dir_keys));
+
     recycle_fn(&target)?;
-    hash_index.remove_under_dir(&target);
-    let target_key = normalized_path_key(&target);
-    let target_prefix = format!("{target_key}\\");
-    for entry in history.entries.iter_mut() {
-        if entry.undone || entry.status == ActionStatus::DryRun {
-            continue;
-        }
-        let dest_key = normalized_path_key(&entry.destination_path);
-        if dest_key == target_key || dest_key.starts_with(&target_prefix) {
+
+    hash_index.remove_matching(|p| {
+        pre_hash_keys.contains(&normalized_path_key(p)) || path_is_inside_dir(p, &dir_keys)
+    });
+    for idx in affected_entry_indices {
+        if let Some(entry) = history.entries.get_mut(idx) {
             if !entry.sha256.is_empty() {
                 hash_index.remove_if_path(&entry.sha256, &entry.destination_path);
             }
