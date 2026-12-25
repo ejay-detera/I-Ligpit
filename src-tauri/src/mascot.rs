@@ -12,6 +12,7 @@ pub const UNDOCK_DRAG_THRESHOLD_PX: i32 = 30;
 pub const CORNER_MARGIN_PX: i32 = 40;
 pub const POPOVER_GAP_PX: i32 = 8;
 pub const PATROL_STEP_PX: i32 = 2;
+pub const ECHO_POS_GRACE_MS: u64 = 1_000;
 
 pub const GRAVITY_PX_S2: f64 = 2400.0;
 pub const TERMINAL_VY: f64 = 1600.0;
@@ -244,12 +245,25 @@ pub fn is_programmatic_move_echo(
         return true;
     }
     if let Some((ex, ey)) = expected_pos
+        && now_ms <= ignore_until_ms.saturating_add(ECHO_POS_GRACE_MS)
         && (lx - ex).abs() <= 6
         && (ly - ey).abs() <= 6
     {
         return true;
     }
     false
+}
+
+pub fn primary_mouse_vk(swapped: bool) -> i32 {
+    if swapped { 0x02 } else { 0x01 }
+}
+
+pub fn should_track_user_drag_move(
+    is_echo: bool,
+    already_dragging: bool,
+    mouse_down: bool,
+) -> bool {
+    !is_echo && (already_dragging || mouse_down)
 }
 
 pub fn step_air_physics(
@@ -422,14 +436,37 @@ pub fn is_fullscreen_app_active() -> bool {
 
 #[cfg(windows)]
 pub fn is_left_mouse_down() -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-    // SAFETY: Plain Win32 query returning key bitmask with no pointers.
-    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 }
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    // SAFETY: Plain Win32 queries with no caller-owned pointers.
+    unsafe {
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+        GetAsyncKeyState(primary_mouse_vk(swapped)) < 0
+    }
 }
 
 #[cfg(not(windows))]
 pub fn is_left_mouse_down() -> bool {
     false
+}
+
+#[cfg(windows)]
+pub fn clear_stuck_drag_flag(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_EXITSIZEMOVE};
+    // SAFETY: Clears tao's latched dragging flag synchronously before start_dragging.
+    unsafe {
+        let _ = SendMessageW(hwnd, WM_EXITSIZEMOVE, None, None);
+    }
+}
+
+#[cfg(windows)]
+pub fn post_exit_size_move(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_EXITSIZEMOVE};
+    // SAFETY: Asynchronous Win32 message ensuring tao clears dragging state after release.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_EXITSIZEMOVE, WPARAM(0), LPARAM(0));
+    }
 }
 
 #[cfg(windows)]
@@ -514,6 +551,17 @@ mod tests {
         assert!(is_programmatic_move_echo(502, 880, Some((500, 880)), 200, 100));
         assert!(is_programmatic_move_echo(999, 100, Some((500, 880)), 100, 250));
         assert!(!is_programmatic_move_echo(620, 400, Some((500, 880)), 300, 200));
+        assert!(!is_programmatic_move_echo(502, 880, Some((500, 880)), 1200, 100));
+    }
+
+    #[test]
+    fn primary_button_respects_swap_and_moved_requires_button_down() {
+        assert_eq!(primary_mouse_vk(false), 0x01);
+        assert_eq!(primary_mouse_vk(true), 0x02);
+        assert!(!should_track_user_drag_move(false, false, false));
+        assert!(!should_track_user_drag_move(true, true, true));
+        assert!(should_track_user_drag_move(false, false, true));
+        assert!(should_track_user_drag_move(false, true, false));
     }
 
     #[test]
