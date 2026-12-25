@@ -1172,9 +1172,94 @@ fn collect_files_recursive(dir: &Path, out_files: &mut Vec<PathBuf>, out_dirs: &
     Ok(())
 }
 
-fn move_files_back_to_downloads(
-    files: Vec<PathBuf>,
+fn fallback_restore_target(
+    src_canon: &Path,
+    dest_root: &Path,
+    base_strip_root: Option<&Path>,
     downloads_dir: &Path,
+) -> AppResult<PathBuf> {
+    let rel = if let Some(strip_root) = base_strip_root {
+        src_canon
+            .strip_prefix(strip_root)
+            .ok()
+            .filter(|r| !r.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+    } else {
+        src_canon.strip_prefix(dest_root).ok().and_then(|r| {
+            let mut comps = r.components();
+            let first = comps.next();
+            let rest: PathBuf = comps.collect();
+            if rest.as_os_str().is_empty() {
+                first.map(|c| PathBuf::from(c.as_os_str()))
+            } else {
+                Some(rest)
+            }
+        })
+    };
+    let safe_rel = match rel {
+        Some(r)
+            if !r.as_os_str().is_empty()
+                && r.components().all(|c| matches!(c, Component::Normal(_))) =>
+        {
+            r
+        }
+        _ => {
+            let name = src_canon
+                .file_name()
+                .ok_or_else(|| AppError::FileNotFound("File has no filename".to_string()))?;
+            PathBuf::from(name)
+        }
+    };
+    let candidate = downloads_dir.join(safe_rel);
+    if let Some(parent) = candidate.parent() {
+        fs::create_dir_all(parent).map_err(|e| AppError::io("create restore subfolder", e))?;
+    }
+    let safe_candidate = ensure_within_root(downloads_dir, &candidate)?;
+    Ok(collision_safe_path(&safe_candidate))
+}
+
+fn recorded_source_restore_target(
+    src_canon: &Path,
+    dest_root_key: &str,
+    config: &AppConfig,
+    history: &HistoryStore,
+) -> Option<PathBuf> {
+    let src_key = normalized_path_key(src_canon);
+    let entry = history.entries.iter().find(|entry| {
+        if entry.undone || entry.status == ActionStatus::DryRun {
+            return false;
+        }
+        let dest_canon = fs::canonicalize(&entry.destination_path)
+            .map(clean_path)
+            .unwrap_or_else(|_| clean_path(entry.destination_path.clone()));
+        normalized_path_key(&dest_canon) == src_key
+    })?;
+
+    if path_is_inside_dir(&entry.source_path, &[dest_root_key.to_string()])
+        || is_protected_system_path(&entry.source_path)
+    {
+        return None;
+    }
+    let parent = entry.source_path.parent()?;
+    if !parent.is_dir() {
+        return None;
+    }
+    let allowed = entry.user_dropped
+        || config
+            .watched_dirs
+            .iter()
+            .any(|root| root.exists() && ensure_within_root(root, parent).is_ok());
+    if !allowed {
+        return None;
+    }
+    Some(collision_safe_path(&entry.source_path))
+}
+
+fn move_files_back(
+    files: Vec<PathBuf>,
+    base_strip_root: Option<&Path>,
+    downloads_dir: &Path,
+    prefer_recorded_source: bool,
     config: &AppConfig,
     hash_index: &mut HashIndex,
     history: &mut HistoryStore,
@@ -1185,12 +1270,17 @@ fn move_files_back_to_downloads(
             downloads_dir.display()
         )));
     }
+    let downloads_canon = clean_path(
+        fs::canonicalize(downloads_dir)
+            .map_err(|e| AppError::io("canonicalize Downloads folder", e))?,
+    );
     let mut moved = 0usize;
     let mut errors = Vec::new();
     let dest_root = clean_path(
         fs::canonicalize(&config.destination_root)
             .unwrap_or_else(|_| config.destination_root.clone()),
     );
+    let dest_root_key = normalized_path_key(&dest_root);
 
     for src in files {
         let src_canon = match fs::canonicalize(&src).map(clean_path) {
@@ -1204,15 +1294,33 @@ fn move_files_back_to_downloads(
             errors.push(AppError::path_escape(&src).to_string());
             continue;
         }
-        let Some(file_name) = src_canon.file_name().map(|n| n.to_os_string()) else {
-            continue;
+        let orig_target = if prefer_recorded_source {
+            recorded_source_restore_target(&src_canon, &dest_root_key, config, history)
+        } else {
+            None
         };
-        let target = collision_safe_path(&downloads_dir.join(file_name));
+        let restored_to_original = orig_target.is_some();
+        let target = match orig_target {
+            Some(p) => p,
+            None => match fallback_restore_target(
+                &src_canon,
+                &dest_root,
+                base_strip_root,
+                &downloads_canon,
+            ) {
+                Ok(p) => p,
+                Err(err) => {
+                    errors.push(err.to_string());
+                    continue;
+                }
+            },
+        };
         if let Err(err) = safe_move_file(&src_canon, &target) {
             errors.push(err.to_string());
             continue;
         }
         moved += 1;
+        let src_key = normalized_path_key(&src_canon);
         for entry in history.entries.iter_mut() {
             if entry.undone || entry.status == ActionStatus::DryRun {
                 continue;
@@ -1221,13 +1329,17 @@ fn move_files_back_to_downloads(
                 fs::canonicalize(&entry.destination_path)
                     .unwrap_or_else(|_| entry.destination_path.clone()),
             );
-            if entry_dest == src_canon {
+            if normalized_path_key(&entry_dest) == src_key {
                 if !entry.sha256.is_empty() {
                     hash_index.remove_if_path(&entry.sha256, &entry.destination_path);
                 }
                 entry.undone = true;
                 entry.status = ActionStatus::Undone;
-                entry.reason = "restored to Downloads".to_string();
+                entry.reason = if restored_to_original {
+                    "restored to original folder".to_string()
+                } else {
+                    "restored to Downloads".to_string()
+                };
             }
         }
     }
@@ -1347,8 +1459,15 @@ pub fn restore_and_delete_subject_folder(
     let mut files = Vec::new();
     let mut _dirs = 0usize;
     collect_files_recursive(&target, &mut files, &mut _dirs)?;
-    let (moved, errors) =
-        move_files_back_to_downloads(files, downloads_dir, config, hash_index, history)?;
+    let (moved, errors) = move_files_back(
+        files,
+        Some(&target),
+        downloads_dir,
+        false,
+        config,
+        hash_index,
+        history,
+    )?;
     let mut removed_folder = false;
     if errors.is_empty() {
         remove_empty_subdirs(&target);
@@ -1391,6 +1510,12 @@ pub fn reverse_all_moves_to_downloads(
     hash_index: &mut HashIndex,
     history: &mut HistoryStore,
 ) -> AppResult<RestoreBatchSummary> {
+    if !downloads_dir.is_dir() {
+        return Err(AppError::FileNotFound(format!(
+            "Downloads folder not found at {}",
+            downloads_dir.display()
+        )));
+    }
     if !config.destination_root.exists() {
         return Ok(RestoreBatchSummary {
             moved: 0,
@@ -1401,8 +1526,15 @@ pub fn reverse_all_moves_to_downloads(
     let mut files = Vec::new();
     let mut _dirs = 0usize;
     collect_files_recursive(&config.destination_root, &mut files, &mut _dirs)?;
-    let (moved, errors) =
-        move_files_back_to_downloads(files, downloads_dir, config, hash_index, history)?;
+    let (moved, errors) = move_files_back(
+        files,
+        None,
+        downloads_dir,
+        true,
+        config,
+        hash_index,
+        history,
+    )?;
     Ok(RestoreBatchSummary {
         moved,
         errors,
@@ -2017,7 +2149,7 @@ mod tests {
         assert!(!math.exists());
         assert_eq!(fs::read(downloads.join("syllabus.pdf")).unwrap(), b"existing");
         assert_eq!(fs::read(downloads.join("syllabus (1).pdf")).unwrap(), b"syl");
-        assert!(downloads.join("quiz.pdf").exists());
+        assert!(downloads.join("Week1").join("quiz.pdf").exists());
 
         let rev_info = inspect_reverse_all(&downloads, &cfg).unwrap();
         assert_eq!(rev_info.file_count, 1);
@@ -2026,6 +2158,41 @@ mod tests {
         assert_eq!(rev.moved, 1);
         assert!(rev.errors.is_empty());
         assert!(downloads.join("mystery.txt").exists());
+    }
+
+    #[test]
+    fn reverse_all_restores_to_recorded_source_path_with_downloads_fallback() {
+        let (tmp, downloads, mut cfg) = setup_env();
+        let screenshots = tmp.path().join("Screenshots");
+        let missing_dir = tmp.path().join("GoneDir");
+        fs::create_dir_all(&screenshots).unwrap();
+        fs::create_dir_all(&missing_dir).unwrap();
+        cfg.add_watched_dir(&screenshots).unwrap();
+        cfg.add_watched_dir(&missing_dir).unwrap();
+
+        let shot = screenshots.join("Screenshot 2026-12-25.png");
+        let gone_file = missing_dir.join("IT-301_notes.pdf");
+        fs::write(&shot, b"png").unwrap();
+        fs::write(&gone_file, b"pdf").unwrap();
+
+        let mut index = HashIndex::default();
+        let mut history = HistoryStore::default();
+        let e1 = process_file(&shot, &cfg, &mut index, &mut history, None)
+            .unwrap()
+            .unwrap();
+        let e2 = process_file(&gone_file, &cfg, &mut index, &mut history, None)
+            .unwrap()
+            .unwrap();
+        assert!(e1.destination_path.exists());
+        assert!(e2.destination_path.exists());
+
+        fs::remove_dir_all(&missing_dir).unwrap();
+
+        let rev = reverse_all_moves_to_downloads(&downloads, &cfg, &mut index, &mut history).unwrap();
+        assert_eq!(rev.moved, 2);
+        assert!(rev.errors.is_empty());
+        assert!(shot.exists());
+        assert!(downloads.join("IT-301_notes.pdf").exists());
     }
 
     #[test]

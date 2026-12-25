@@ -94,27 +94,43 @@ fn reconcile_disk_entries(
     not_sure_files: &[DiskFileItem],
     dup_files: &[DiskFileItem],
 ) -> (Vec<HistoryEntry>, usize) {
+    let not_sure_disk_keys: HashSet<String> = not_sure_files
+        .iter()
+        .map(|item| normalized_path_key(&item.path))
+        .collect();
+    let dup_disk_keys: HashSet<String> = dup_files
+        .iter()
+        .map(|item| normalized_path_key(&item.path))
+        .collect();
+
     let mut tracked_review: HashSet<String> = HashSet::new();
     let mut tracked_dups: HashSet<String> = HashSet::new();
     let mut pending_review = 0usize;
+    let mut combined: Vec<HistoryEntry> = Vec::with_capacity(history.len() + not_sure_files.len() + dup_files.len());
 
     for entry in history {
-        if entry.undone {
-            continue;
-        }
-        match entry.status {
-            ActionStatus::NeedsReview => {
-                pending_review += 1;
-                tracked_review.insert(normalized_path_key(&entry.destination_path));
+        if !entry.undone {
+            let key = normalized_path_key(&entry.destination_path);
+            match entry.status {
+                ActionStatus::NeedsReview => {
+                    if !not_sure_disk_keys.contains(&key) {
+                        continue;
+                    }
+                    pending_review += 1;
+                    tracked_review.insert(key);
+                }
+                ActionStatus::Duplicate => {
+                    if !dup_disk_keys.contains(&key) {
+                        continue;
+                    }
+                    tracked_dups.insert(key);
+                }
+                _ => {}
             }
-            ActionStatus::Duplicate => {
-                tracked_dups.insert(normalized_path_key(&entry.destination_path));
-            }
-            _ => {}
         }
+        combined.push(entry.clone());
     }
 
-    let mut combined = history.to_vec();
     for item in not_sure_files {
         let key = normalized_path_key(&item.path);
         if tracked_review.insert(key) {
@@ -160,6 +176,7 @@ fn reconcile_disk_entries(
         }
     }
 
+    combined.sort_by_key(|e| std::cmp::Reverse(e.timestamp_ms));
     (combined, pending_review)
 }
 
@@ -1742,11 +1759,14 @@ fn restore_and_delete_subject_folder(
         .path()
         .download_dir()
         .map_err(|e| AppError::FileNotFound(format!("Downloads folder not found: {e}")))?;
+    if !downloads.is_dir() {
+        return Err(AppError::FileNotFound(format!(
+            "Downloads folder not found at {}",
+            downloads.display()
+        )));
+    }
     let (summary, snap, mui) = {
         let mut guard = lock_state(&state)?;
-        let was_paused = guard.config.paused;
-        guard.config.paused = true;
-        guard.persist_config()?;
         let CoreState {
             config,
             hash_index,
@@ -1761,12 +1781,11 @@ fn restore_and_delete_subject_folder(
             history,
         )?;
         if summary.moved > 0 {
-            guard.persist_runtime()?;
-        } else if !was_paused {
-            guard.config.paused = false;
+            guard.config.paused = true;
             guard.persist_config()?;
+            guard.persist_runtime()?;
+            guard.sync_tray();
         }
-        guard.sync_tray();
         (summary, guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
@@ -1804,11 +1823,14 @@ fn reverse_all_moves_to_downloads(
         .path()
         .download_dir()
         .map_err(|e| AppError::FileNotFound(format!("Downloads folder not found: {e}")))?;
+    if !downloads.is_dir() {
+        return Err(AppError::FileNotFound(format!(
+            "Downloads folder not found at {}",
+            downloads.display()
+        )));
+    }
     let (summary, snap, mui) = {
         let mut guard = lock_state(&state)?;
-        let was_paused = guard.config.paused;
-        guard.config.paused = true;
-        guard.persist_config()?;
         let CoreState {
             config,
             hash_index,
@@ -1818,12 +1840,11 @@ fn reverse_all_moves_to_downloads(
         let summary =
             mover::reverse_all_moves_to_downloads(&downloads, config, hash_index, history)?;
         if summary.moved > 0 {
-            guard.persist_runtime()?;
-        } else if !was_paused {
-            guard.config.paused = false;
+            guard.config.paused = true;
             guard.persist_config()?;
+            guard.persist_runtime()?;
+            guard.sync_tray();
         }
-        guard.sync_tray();
         (summary, guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
@@ -1833,6 +1854,63 @@ fn reverse_all_moves_to_downloads(
         errors: summary.errors,
         removed_folder: summary.removed_folder,
     })
+}
+
+#[tauri::command]
+fn clear_dry_run_history(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
+    let (snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        guard
+            .history
+            .entries
+            .retain(|e| e.status != ActionStatus::DryRun);
+        guard.dry_run_seen.clear();
+        guard.persist_runtime()?;
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn clear_activity_history(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
+    let (snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        guard.history.entries.clear();
+        guard.dry_run_seen.clear();
+        guard.not_sure_seen.clear();
+        guard.persist_runtime()?;
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn reset_hash_index(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
+    let (snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        guard.hash_index = HashIndex::default();
+        guard.persist_runtime()?;
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -3163,6 +3241,9 @@ pub fn run() {
             restore_and_delete_subject_folder,
             inspect_reverse_all,
             reverse_all_moves_to_downloads,
+            clear_dry_run_history,
+            clear_activity_history,
+            reset_hash_index,
             undo_move,
             assign_not_sure_file,
             assign_not_sure_batch,
@@ -3374,6 +3455,61 @@ mod tests {
             resolve_scan_target_dirs(&watched, Some(&outside.to_string_lossy())),
             Err(AppError::PathEscape(_))
         ));
+    }
+
+    #[test]
+    fn reconcile_disk_entries_sorts_chronologically_and_prunes_missing_ghosts() {
+        let missing_review = HistoryEntry {
+            id: "evt-ghost-ns".into(),
+            timestamp_ms: 1500,
+            file_name: "deleted_externally.pdf".into(),
+            source_path: PathBuf::from(r"C:\Downloads\deleted_externally.pdf"),
+            destination_path: PathBuf::from(r"C:\Lib\Not sure\deleted_externally.pdf"),
+            sha256: "ghost".into(),
+            status: ActionStatus::NeedsReview,
+            reason: "no rule matched".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            suggested_folders: Vec::new(),
+        };
+        let older_tracked = HistoryEntry {
+            id: "evt-older".into(),
+            timestamp_ms: 1000,
+            file_name: "older.png".into(),
+            source_path: PathBuf::from(r"C:\Downloads\older.png"),
+            destination_path: PathBuf::from(r"C:\Lib\Not sure\older.png"),
+            sha256: "ok".into(),
+            status: ActionStatus::NeedsReview,
+            reason: "no rule matched".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            suggested_folders: Vec::new(),
+        };
+        let disk_ns = vec![
+            DiskFileItem {
+                file_name: "older.png".into(),
+                path: PathBuf::from(r"C:\Lib\Not sure\older.png"),
+                modified_ms: 1000,
+            },
+            DiskFileItem {
+                file_name: "newest.pdf".into(),
+                path: PathBuf::from(r"C:\Lib\Not sure\newest.pdf"),
+                modified_ms: 2000,
+            },
+        ];
+
+        let (combined, pending) =
+            reconcile_disk_entries(&[missing_review, older_tracked], &disk_ns, &[]);
+        assert_eq!(pending, 2);
+        assert_eq!(combined.len(), 2);
+        assert_eq!(combined[0].id, "disk-review-newest.pdf");
+        assert_eq!(combined[1].id, "evt-older");
     }
 
     #[test]
