@@ -1,4 +1,6 @@
-use crate::classifier::{classify_file, ClassifyOutcome};
+use crate::classifier::{
+    classify_file_with_folders, needs_content_extraction, ClassifyOutcome,
+};
 use crate::config::{now_unix_ms, validate_folder_name, AppConfig, DUPLICATES_DIR, NOT_SURE_DIR};
 use crate::duplicates::{sha256_file_bounded, HashIndex, MAX_HASH_BYTES};
 use crate::error::{AppError, AppResult};
@@ -143,10 +145,7 @@ where
                                 );
                             }
                         };
-                        let needs_content = matches!(
-                            classify_file(path_ref, rules, None),
-                            ClassifyOutcome::NotSure { .. }
-                        );
+                        let needs_content = needs_content_extraction(path_ref, rules);
                         let extracted = if needs_content {
                             extract_ref(path_ref)
                         } else {
@@ -438,7 +437,8 @@ where
     };
     let hash = hash_opt.unwrap_or_default();
 
-    let (target_dir, status, reason, rule_id, duplicate_of) = if !hash.is_empty()
+    let existing_folders = config.list_subject_folders().unwrap_or_default();
+    let (target_dir, status, reason, rule_id, duplicate_of, suggested_folders) = if !hash.is_empty()
         && let Some(original) = hash_index.find_existing_original(&hash, &src_canon)
     {
         (
@@ -447,9 +447,20 @@ where
             format!("duplicate content matching {}", original.display()),
             None,
             Some(original),
+            Vec::new(),
         )
     } else {
-        match classify_file(&src_canon, &config.rules, None) {
+        let initial = classify_file_with_folders(&src_canon, &config.rules, None, &existing_folders);
+        let outcome = if needs_content_extraction(&src_canon, &config.rules) {
+            if let Some(text) = extract_text() {
+                classify_file_with_folders(&src_canon, &config.rules, Some(&text), &existing_folders)
+            } else {
+                initial
+            }
+        } else {
+            initial
+        };
+        match outcome {
             ClassifyOutcome::Matched {
                 rule_id,
                 folder,
@@ -462,37 +473,20 @@ where
                     reason,
                     Some(rule_id),
                     None,
+                    Vec::new(),
                 )
             }
-            ClassifyOutcome::NotSure { reason } => {
-                let extracted = extract_text();
-                match extracted
-                    .as_deref()
-                    .map(|text| classify_file(&src_canon, &config.rules, Some(text)))
-                {
-                    Some(ClassifyOutcome::Matched {
-                        rule_id,
-                        folder,
-                        reason: content_reason,
-                    }) => {
-                        let safe_folder = validate_folder_name(&folder)?;
-                        (
-                            config.destination_root.join(safe_folder),
-                            ActionStatus::Moved,
-                            content_reason,
-                            Some(rule_id),
-                            None,
-                        )
-                    }
-                    _ => (
-                        config.not_sure_dir(),
-                        ActionStatus::NeedsReview,
-                        reason,
-                        None,
-                        None,
-                    ),
-                }
-            }
+            ClassifyOutcome::NotSure {
+                reason,
+                suggested_folders,
+            } => (
+                config.not_sure_dir(),
+                ActionStatus::NeedsReview,
+                reason,
+                None,
+                None,
+                suggested_folders,
+            ),
         }
     };
 
@@ -533,6 +527,7 @@ where
         undone: false,
         user_dropped,
         from_disk: false,
+        suggested_folders,
     };
     history.push(entry.clone());
     Ok(Some(entry))
@@ -638,6 +633,7 @@ pub fn assign_not_sure_file(
     slot.destination_path = target_file;
     slot.status = ActionStatus::Moved;
     slot.reason = format!("moved manually to '{clean}'");
+    slot.suggested_folders.clear();
     Ok(slot.clone())
 }
 
@@ -717,6 +713,7 @@ pub fn assign_disk_not_sure_file(
         undone: false,
         user_dropped: false,
         from_disk: false,
+        suggested_folders: Vec::new(),
     };
     history.push(entry.clone());
     Ok(entry)
@@ -814,6 +811,7 @@ pub fn assign_duplicate_file(
         undone: false,
         user_dropped: false,
         from_disk: false,
+        suggested_folders: Vec::new(),
     };
     history.push(entry.clone());
     Ok(entry)
@@ -1220,26 +1218,24 @@ where
         .to_string_lossy()
         .into_owned();
 
-    let matched = match classify_file(&src_canon, &config.rules, None) {
+    let existing_folders = config.list_subject_folders().unwrap_or_default();
+    let initial = classify_file_with_folders(&src_canon, &config.rules, None, &existing_folders);
+    let outcome = if needs_content_extraction(&src_canon, &config.rules) {
+        if let Some(text) = extract_text() {
+            classify_file_with_folders(&src_canon, &config.rules, Some(&text), &existing_folders)
+        } else {
+            initial
+        }
+    } else {
+        initial
+    };
+    let matched = match outcome {
         ClassifyOutcome::Matched {
             rule_id,
             folder,
             reason,
         } => Some((rule_id, folder, reason)),
-        ClassifyOutcome::NotSure { .. } => {
-            let extracted = extract_text();
-            match extracted
-                .as_deref()
-                .map(|text| classify_file(&src_canon, &config.rules, Some(text)))
-            {
-                Some(ClassifyOutcome::Matched {
-                    rule_id,
-                    folder,
-                    reason,
-                }) => Some((rule_id, folder, reason)),
-                _ => None,
-            }
-        }
+        ClassifyOutcome::NotSure { .. } => None,
     };
 
     let Some((rule_id, folder, reason)) = matched else {
@@ -1281,6 +1277,7 @@ where
             undone: false,
             user_dropped: false,
             from_disk: false,
+            suggested_folders: Vec::new(),
         };
         history.push(entry.clone());
         return Ok(Some(entry));
@@ -1305,6 +1302,7 @@ where
         existing.rule_id = Some(rule_id);
         existing.reason = format!("re-scan: {reason}");
         existing.timestamp_ms = now_unix_ms();
+        existing.suggested_folders.clear();
         return Ok(Some(existing.clone()));
     }
 
@@ -1322,6 +1320,7 @@ where
         undone: false,
         user_dropped: false,
         from_disk: false,
+        suggested_folders: Vec::new(),
     };
     history.push(entry.clone());
     Ok(Some(entry))
@@ -1788,5 +1787,120 @@ mod tests {
         assert_eq!(entry.status, ActionStatus::Moved);
         assert!(entry.sha256.is_empty());
         assert!(entry.destination_path.exists());
+    }
+
+    #[test]
+    fn screenshot_and_preset_names_run_content_extraction_and_prefer_user_rule() {
+        let (tmp, downloads, mut cfg) = setup_env();
+        cfg.add_rule(crate::config::SubjectRule {
+            id: "rule-it301".into(),
+            name: "IT-301".into(),
+            folder: "IT-301".into(),
+            keywords: vec!["it-301".into(), "normalization".into()],
+            extensions: vec![],
+            enabled: true,
+        })
+        .unwrap();
+
+        let shot = downloads.join("Screenshot 2026-12-25.png");
+        fs::write(&shot, b"fake png bytes").unwrap();
+        let pdf = downloads.join("Lecture_04.pdf");
+        fs::write(&pdf, b"fake pdf bytes").unwrap();
+
+        let mut index = HashIndex::default();
+        let mut history = HistoryStore::default();
+
+        let e_shot = process_file(
+            &shot,
+            &cfg,
+            &mut index,
+            &mut history,
+            Some("secret-token IT 301 Midterm Lecture"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(e_shot.status, ActionStatus::Moved);
+        assert!(e_shot.destination_path.to_string_lossy().contains("IT-301"));
+        assert!(!e_shot.reason.contains("secret-token"));
+
+        let e_pdf = process_file(
+            &pdf,
+            &cfg,
+            &mut index,
+            &mut history,
+            Some("Database normalization lecture"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(e_pdf.status, ActionStatus::Moved);
+        assert!(e_pdf.destination_path.to_string_lossy().contains("IT-301"));
+
+        let hist_path = tmp.path().join("history.json");
+        history.save(&hist_path).unwrap();
+        let raw = fs::read_to_string(&hist_path).unwrap();
+        assert!(!raw.contains("secret-token"));
+    }
+
+    #[test]
+    fn ambiguous_tie_and_existing_folder_match_populate_suggested_folders_without_ocr_leak() {
+        let (tmp, downloads, mut cfg) = setup_env();
+        cfg.create_subject_folder("Receipts").unwrap();
+        cfg.add_rule(crate::config::SubjectRule {
+            id: "rule-bio".into(),
+            name: "Biology".into(),
+            folder: "Biology".into(),
+            keywords: vec!["cell".into()],
+            extensions: vec![],
+            enabled: true,
+        })
+        .unwrap();
+        cfg.add_rule(crate::config::SubjectRule {
+            id: "rule-chem".into(),
+            name: "Chemistry".into(),
+            folder: "Chemistry".into(),
+            keywords: vec!["molecule".into()],
+            extensions: vec![],
+            enabled: true,
+        })
+        .unwrap();
+
+        let tie_file = downloads.join("IMG_1111.png");
+        fs::write(&tie_file, b"tie").unwrap();
+        let receipt_file = downloads.join("IMG_2222.png");
+        fs::write(&receipt_file, b"receipt").unwrap();
+
+        let mut index = HashIndex::default();
+        let mut history = HistoryStore::default();
+
+        let e_tie = process_file(
+            &tie_file,
+            &cfg,
+            &mut index,
+            &mut history,
+            Some("private-code-99 cell molecule"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(e_tie.status, ActionStatus::NeedsReview);
+        assert_eq!(e_tie.suggested_folders, vec!["Biology", "Chemistry"]);
+        assert!(!e_tie.reason.contains("private-code-99"));
+
+        let e_rec = process_file(
+            &receipt_file,
+            &cfg,
+            &mut index,
+            &mut history,
+            Some("private-pin-88 receipts total"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(e_rec.status, ActionStatus::NeedsReview);
+        assert_eq!(e_rec.suggested_folders, vec!["Receipts"]);
+
+        let hist_path = tmp.path().join("history.json");
+        history.save(&hist_path).unwrap();
+        let raw = fs::read_to_string(&hist_path).unwrap();
+        assert!(!raw.contains("private-code-99"));
+        assert!(!raw.contains("private-pin-88"));
     }
 }

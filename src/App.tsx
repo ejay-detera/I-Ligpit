@@ -87,16 +87,168 @@ const KEYWORD_STOPWORDS = new Set([
   "with",
 ]);
 
+const RESERVED_WIN_NAMES = new Set([
+  "CON", "PRN", "AUX", "NUL",
+  "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+  "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+]);
+
+function isCourseCodePair(alpha: string, digits: string): boolean {
+  if (!/^[a-z]{2,5}$/.test(alpha) || KEYWORD_STOPWORDS.has(alpha)) return false;
+  return /^\d{2,4}[a-z]?$/.test(digits);
+}
+
 function suggestKeywordClient(fileName: string): string | null {
   const dot = fileName.lastIndexOf(".");
   const stem = (dot > 0 ? fileName.slice(0, dot) : fileName).toLowerCase();
-  const tokens = stem
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length >= 3)
-    .filter((t) => !/^\d+$/.test(t))
-    .filter((t) => !KEYWORD_STOPWORDS.has(t));
-  const codeLike = tokens.find((t) => /[a-z]/.test(t) && /\d/.test(t));
-  return codeLike ?? tokens[0] ?? null;
+  const rawTokens = stem.split(/[^a-z0-9]+/).filter(Boolean);
+  for (let i = 0; i < rawTokens.length; i++) {
+    const tok = rawTokens[i];
+    if (tok.length >= 3 && /[a-z]/.test(tok) && /\d/.test(tok) && !KEYWORD_STOPWORDS.has(tok)) {
+      return tok;
+    }
+    if (i + 1 < rawTokens.length && isCourseCodePair(tok, rawTokens[i + 1])) {
+      return `${tok}-${rawTokens[i + 1]}`;
+    }
+  }
+  return (
+    rawTokens.find(
+      (t) => t.length >= 3 && !/^\d+$/.test(t) && !KEYWORD_STOPWORDS.has(t),
+    ) ?? null
+  );
+}
+
+function normalizeFolderKey(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function isValidFolderSuggestion(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.endsWith(".") || trimmed.includes("..")) return false;
+  if (/[\\/:*?"<>|\u0000-\u001f]/.test(trimmed)) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower === "not sure" || lower === "_duplicates") return false;
+  const stem = trimmed.split(".")[0].toUpperCase();
+  return !RESERVED_WIN_NAMES.has(stem);
+}
+
+function formatFolderSuggestionName(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^[a-z]{2,5}[-_ ]?\d{2,4}[a-z]?$/i.test(trimmed)) {
+    return trimmed.toUpperCase().replace(/[_ ]+/g, "-");
+  }
+  return trimmed
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join(" ");
+}
+
+function inferTopicSuggestion(entries: HistoryEntry[]): string | null {
+  const counts = new Map<string, number>();
+  const bump = (topic: string) => counts.set(topic, (counts.get(topic) ?? 0) + 1);
+  for (const entry of entries) {
+    const lower = entry.file_name.toLowerCase();
+    const dot = lower.lastIndexOf(".");
+    const ext = dot > 0 ? lower.slice(dot + 1) : "";
+    if (/(receipt|invoice|bill|soa|gcash|maya)/.test(lower)) bump("Receipts");
+    else if (/(certificate|diploma|\bcert\b)/.test(lower)) bump("Certificates");
+    else if (/(resume|\bcv\b)/.test(lower)) bump("Resumes");
+    else if (ext === "ppt" || ext === "pptx") bump("Slides");
+    else if (ext === "xls" || ext === "xlsx" || ext === "csv") bump("Spreadsheets");
+  }
+  let best: string | null = null;
+  let bestCount = 0;
+  for (const [topic, count] of counts.entries()) {
+    if (count > bestCount) {
+      best = topic;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+interface FolderSuggestion {
+  name: string;
+  isNew: boolean;
+  learnKeyword: string | null;
+}
+
+interface CreateFolderModalState {
+  mode: "review" | "duplicate";
+  targetName: string;
+  entries: HistoryEntry[];
+  learnKeyword: string | null;
+  saveRule: boolean;
+  sourceKey: string;
+}
+
+function buildFolderSuggestions(
+  group: ReviewGroup,
+  subjectFolders: string[],
+  rules: SubjectRule[],
+): FolderSuggestion[] {
+  const existingByLower = new Map(subjectFolders.map((f) => [f.toLowerCase(), f]));
+  const existingByNorm = new Map(subjectFolders.map((f) => [normalizeFolderKey(f), f]));
+  const out: FolderSuggestion[] = [];
+  const seen = new Set<string>();
+
+  const push = (rawName: string, learnKw: string | null, forceExisting?: string) => {
+    if (out.length >= 3) return;
+    const candidate = (forceExisting ?? rawName).trim();
+    if (!isValidFolderSuggestion(candidate)) return;
+    const key = candidate.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    const exactExisting = existingByLower.get(key);
+    out.push({
+      name: exactExisting ?? candidate,
+      isNew: !exactExisting,
+      learnKeyword: learnKw,
+    });
+  };
+
+  const backendCounts = new Map<string, { name: string; count: number }>();
+  for (const entry of group.entries) {
+    for (const folder of entry.suggested_folders ?? []) {
+      const k = folder.toLowerCase();
+      const prev = backendCounts.get(k);
+      if (prev) prev.count += 1;
+      else backendCounts.set(k, { name: folder, count: 1 });
+    }
+  }
+  for (const item of Array.from(backendCounts.values()).sort((a, b) => b.count - a.count)) {
+    push(item.name, group.keyword);
+  }
+
+  if (group.keyword) {
+    const kwNorm = normalizeFolderKey(group.keyword);
+    const matchedFolder = existingByNorm.get(kwNorm);
+    if (matchedFolder) {
+      push(matchedFolder, group.keyword, matchedFolder);
+    }
+    for (const rule of rules) {
+      if (!rule.enabled) continue;
+      const matchesRule =
+        normalizeFolderKey(rule.folder) === kwNorm ||
+        normalizeFolderKey(rule.name) === kwNorm ||
+        rule.keywords.some((k) => normalizeFolderKey(k) === kwNorm);
+      if (matchesRule) {
+        push(rule.folder, group.keyword);
+      }
+    }
+    const formatted = formatFolderSuggestionName(group.keyword);
+    if (!existingByLower.has(formatted.toLowerCase()) && !existingByNorm.has(kwNorm)) {
+      push(formatted, group.keyword);
+    }
+  }
+
+  const topic = inferTopicSuggestion(group.entries);
+  if (topic) {
+    push(topic, group.keyword);
+  }
+
+  return out;
 }
 
 function getFileBadge(fileName: string): { label: string; cls: string } {
@@ -161,7 +313,6 @@ const ACTIVITY_PAGE_SIZE = 7;
 const REVIEW_GROUP_PAGE_SIZE = 4;
 const DUP_PAGE_SIZE = 4;
 const GROUP_COLLAPSE_LIMIT = 2;
-const NEW_FOLDER_SENTINEL = "__new_folder__";
 const ALL_WATCHED_SENTINEL = "__all_watched__";
 const ADD_WATCHED_SENTINEL = "__add_watched__";
 const RESET_WATCHED_SENTINEL = "__reset_watched__";
@@ -405,21 +556,20 @@ export default function App() {
   const [selectedActivityIds, setSelectedActivityIds] = useState<Record<string, boolean>>({});
   const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
   const [bulkTarget, setBulkTarget] = useState("");
-  const [bulkNewFolder, setBulkNewFolder] = useState("");
   const [bulkError, setBulkError] = useState<string | null>(null);
 
   const [reviewPage, setReviewPage] = useState(1);
   const [groupChoice, setGroupChoice] = useState<Record<string, string>>({});
-  const [groupNewFolder, setGroupNewFolder] = useState<Record<string, string>>({});
   const [groupSelected, setGroupSelected] = useState<Record<string, boolean>>({});
   const [groupExpanded, setGroupExpanded] = useState<Record<string, boolean>>({});
   const [groupError, setGroupError] = useState<Record<string, string>>({});
   const [rememberGroupKeyword, setRememberGroupKeyword] = useState(false);
+  const [createFolderModal, setCreateFolderModal] = useState<CreateFolderModalState | null>(null);
+  const [createFolderError, setCreateFolderError] = useState<string | null>(null);
 
   const [dupPage, setDupPage] = useState(1);
   const [dupMoveOpenId, setDupMoveOpenId] = useState<string | null>(null);
   const [dupChoice, setDupChoice] = useState<Record<string, string>>({});
-  const [dupNewFolder, setDupNewFolder] = useState<Record<string, string>>({});
   const [dupError, setDupError] = useState<Record<string, string>>({});
   const [dupConfirmDeleteId, setDupConfirmDeleteId] = useState<string | null>(null);
 
@@ -440,10 +590,9 @@ export default function App() {
 
   const mainRef = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const groupSelectRefs = useRef<Record<string, HTMLSelectElement | null>>({});
   const groupInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
-  const bulkSelectRef = useRef<HTMLSelectElement | null>(null);
   const bulkInputRef = useRef<HTMLInputElement | null>(null);
+  const createFolderInputRef = useRef<HTMLInputElement | null>(null);
   const snapshotRef = useRef<AppSnapshot | null>(null);
   useEffect(() => {
     snapshotRef.current = snapshot;
@@ -672,9 +821,13 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (!folderDeleteTarget && !reverseAllTarget) return;
+    if (!folderDeleteTarget && !reverseAllTarget && !createFolderModal) return;
     const onEsc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (createFolderModal && !busyId) {
+        setCreateFolderModal(null);
+        setCreateFolderError(null);
+      }
       if (folderDeleteTarget && !busyId) {
         setFolderDeleteTarget(null);
         setFolderDeleteError(null);
@@ -686,7 +839,14 @@ export default function App() {
     };
     window.addEventListener("keydown", onEsc);
     return () => window.removeEventListener("keydown", onEsc);
-  }, [folderDeleteTarget, reverseAllTarget, busyId]);
+  }, [folderDeleteTarget, reverseAllTarget, createFolderModal, busyId]);
+
+  useEffect(() => {
+    if (createFolderModal) {
+      createFolderInputRef.current?.focus();
+      createFolderInputRef.current?.select();
+    }
+  }, [createFolderModal?.sourceKey, createFolderModal?.mode]);
 
   async function handleOpenDeleteFolder(name: string) {
     setFolderError(null);
@@ -804,42 +964,29 @@ export default function App() {
     }
   }
 
-  async function handleBulkMove() {
-    const selected = reviewEntries.filter((e) => selectedActivityIds[e.id]);
-    if (selected.length === 0) {
-      setBulkError("Select at least one Not sure file first.");
-      return;
-    }
-    if (!bulkTarget) {
-      const msg =
-        subjectFolders.length === 0
-          ? "Pick 'New folder...' to create your first folder."
-          : "Choose a destination folder first.";
-      setBulkError(msg);
-      setBannerError(msg);
-      bulkSelectRef.current?.focus();
-      return;
-    }
-    const rawTarget = bulkTarget === NEW_FOLDER_SENTINEL ? bulkNewFolder.trim() : bulkTarget;
-    if (!rawTarget) {
-      const msg = "Type a new folder name first.";
-      setBulkError(msg);
-      setBannerError(msg);
-      bulkInputRef.current?.focus();
-      return;
-    }
+  function findExistingFolder(raw: string): string | undefined {
+    const trimmed = raw.trim().toLowerCase();
+    return subjectFolders.find((folder) => folder.toLowerCase() === trimmed);
+  }
+
+  function openCreateFolderModal(next: CreateFolderModalState) {
+    setCreateFolderError(null);
+    setCreateFolderModal(next);
+  }
+
+  async function executeBulkMove(selected: HistoryEntry[], targetFolder: string) {
     setBulkError(null);
     setBusyId("bulk-move");
     setBannerError(null);
     try {
       const res = await invoke<BatchAssignResult>("assign_not_sure_batch", {
         items: selected.map((e) => ({ entry_id: e.id, file_name: e.file_name })),
-        folderName: rawTarget,
+        folderName: targetFolder,
         learnKeyword: null,
       });
       setSnapshot(res.snapshot);
       if (res.moved > 0) {
-        setInfoNotice(`Moved ${res.moved} file${res.moved === 1 ? "" : "s"} to ${rawTarget}/`);
+        setInfoNotice(`Moved ${res.moved} file${res.moved === 1 ? "" : "s"} to ${targetFolder}/`);
       }
       if (res.errors.length > 0) {
         const msg =
@@ -851,7 +998,7 @@ export default function App() {
       } else {
         setSelectedActivityIds({});
         setBulkMoveOpen(false);
-        setBulkNewFolder("");
+        setBulkTarget("");
       }
     } catch (err) {
       const msg = formatIpcError(err);
@@ -860,6 +1007,35 @@ export default function App() {
     } finally {
       setBusyId(null);
     }
+  }
+
+  async function handleBulkMove() {
+    const selected = reviewEntries.filter((e) => selectedActivityIds[e.id]);
+    if (selected.length === 0) {
+      setBulkError("Select at least one Not sure file first.");
+      return;
+    }
+    const rawTarget = bulkTarget.trim();
+    if (!rawTarget) {
+      const msg = "Type or pick a destination folder first.";
+      setBulkError(msg);
+      setBannerError(msg);
+      bulkInputRef.current?.focus();
+      return;
+    }
+    const existing = findExistingFolder(rawTarget);
+    if (!existing) {
+      openCreateFolderModal({
+        mode: "review",
+        targetName: rawTarget,
+        entries: selected,
+        learnKeyword: pickTopKeyword(selected) || null,
+        saveRule: false,
+        sourceKey: "bulk",
+      });
+      return;
+    }
+    await executeBulkMove(selected, existing);
   }
 
   function handleSaveRuleFromSelection() {
@@ -880,38 +1056,20 @@ export default function App() {
     setView("rules");
   }
 
-  async function handleMoveGroup(group: ReviewGroup) {
-    const checkedInGroup = group.entries.filter((e) => groupSelected[e.id]);
-    const targets = checkedInGroup.length > 0 ? checkedInGroup : group.entries;
-    const rawChoice = groupChoice[group.key] ?? "";
-    if (!rawChoice) {
-      const msg =
-        subjectFolders.length === 0
-          ? "Pick 'New folder...' to create your first folder."
-          : "Choose a destination folder first.";
-      setGroupError((prev) => ({ ...prev, [group.key]: msg }));
-      setBannerError(msg);
-      groupSelectRefs.current[group.key]?.focus();
-      return;
-    }
-    const targetFolder =
-      rawChoice === NEW_FOLDER_SENTINEL ? (groupNewFolder[group.key] ?? "").trim() : rawChoice;
-    if (!targetFolder) {
-      const msg = "Type a new folder name first.";
-      setGroupError((prev) => ({ ...prev, [group.key]: msg }));
-      setBannerError(msg);
-      groupInputRefs.current[group.key]?.focus();
-      return;
-    }
+  async function executeGroupMove(
+    groupKey: string,
+    targets: HistoryEntry[],
+    targetFolder: string,
+    learnKw: string | null,
+  ) {
     setGroupError((prev) => {
       const next = { ...prev };
-      delete next[group.key];
+      delete next[groupKey];
       return next;
     });
     setBannerError(null);
-    setBusyId(`group-${group.key}`);
+    setBusyId(`group-${groupKey}`);
     try {
-      const learnKw = rememberGroupKeyword && group.keyword ? group.keyword : null;
       const res = await invoke<BatchAssignResult>("assign_not_sure_batch", {
         items: targets.map((e) => ({ entry_id: e.id, file_name: e.file_name })),
         folderName: targetFolder,
@@ -924,9 +1082,9 @@ export default function App() {
           for (const item of targets) delete next[item.id];
           return next;
         });
-        setGroupNewFolder((prev) => {
+        setGroupChoice((prev) => {
           const next = { ...prev };
-          delete next[group.key];
+          delete next[groupKey];
           return next;
         });
         setInfoNotice(
@@ -938,29 +1096,46 @@ export default function App() {
           res.moved > 0
             ? `Moved ${res.moved} file${res.moved === 1 ? "" : "s"}, but ${res.errors.length} failed: ${res.errors[0]}`
             : res.errors[0];
-        setGroupError((prev) => ({ ...prev, [group.key]: msg }));
+        setGroupError((prev) => ({ ...prev, [groupKey]: msg }));
         setBannerError(msg);
       }
     } catch (err) {
       const msg = formatIpcError(err);
-      setGroupError((prev) => ({ ...prev, [group.key]: msg }));
+      setGroupError((prev) => ({ ...prev, [groupKey]: msg }));
       setBannerError(msg);
     } finally {
       setBusyId(null);
     }
   }
 
-  async function handleAssignDuplicate(entry: HistoryEntry) {
-    const rawChoice = dupChoice[entry.id] ?? snapshot?.subject_folders[0] ?? "";
-    const target =
-      rawChoice === NEW_FOLDER_SENTINEL ? (dupNewFolder[entry.id] ?? "").trim() : rawChoice;
-    if (!target) {
-      setDupError((prev) => ({
-        ...prev,
-        [entry.id]: "Pick an existing folder or type a new folder name.",
-      }));
+  async function handleMoveGroup(group: ReviewGroup, overrideFolder?: string) {
+    const checkedInGroup = group.entries.filter((e) => groupSelected[e.id]);
+    const targets = checkedInGroup.length > 0 ? checkedInGroup : group.entries;
+    const rawTarget = (overrideFolder ?? groupChoice[group.key] ?? "").trim();
+    if (!rawTarget) {
+      const msg = "Type or pick a destination folder first.";
+      setGroupError((prev) => ({ ...prev, [group.key]: msg }));
+      setBannerError(msg);
+      groupInputRefs.current[group.key]?.focus();
       return;
     }
+    const existing = findExistingFolder(rawTarget);
+    if (!existing) {
+      openCreateFolderModal({
+        mode: "review",
+        targetName: rawTarget,
+        entries: targets,
+        learnKeyword: group.keyword,
+        saveRule: Boolean(rememberGroupKeyword && group.keyword),
+        sourceKey: group.key,
+      });
+      return;
+    }
+    const learnKw = rememberGroupKeyword && group.keyword ? group.keyword : null;
+    await executeGroupMove(group.key, targets, existing, learnKw);
+  }
+
+  async function executeAssignDuplicate(entry: HistoryEntry, targetFolder: string) {
     setDupError((prev) => {
       const next = { ...prev };
       delete next[entry.id];
@@ -971,18 +1146,128 @@ export default function App() {
       const snap = await invoke<AppSnapshot>("assign_duplicate_file", {
         entryId: entry.from_disk ? null : entry.id,
         fileName: entry.file_name,
-        folderName: target,
+        folderName: targetFolder,
       });
       setSnapshot(snap);
       setDupMoveOpenId(null);
-      setDupNewFolder((prev) => {
+      setDupChoice((prev) => {
         const next = { ...prev };
         delete next[entry.id];
         return next;
       });
-      setInfoNotice(`Moved "${entry.file_name}" to ${target}/`);
+      setInfoNotice(`Moved "${entry.file_name}" to ${targetFolder}/`);
     } catch (err) {
       setDupError((prev) => ({ ...prev, [entry.id]: formatIpcError(err) }));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleAssignDuplicate(entry: HistoryEntry) {
+    const rawTarget = (dupChoice[entry.id] ?? subjectFolders[0] ?? "").trim();
+    if (!rawTarget) {
+      setDupError((prev) => ({
+        ...prev,
+        [entry.id]: "Type or pick a folder name first.",
+      }));
+      return;
+    }
+    const existing = findExistingFolder(rawTarget);
+    if (!existing) {
+      openCreateFolderModal({
+        mode: "duplicate",
+        targetName: rawTarget,
+        entries: [entry],
+        learnKeyword: null,
+        saveRule: false,
+        sourceKey: entry.id,
+      });
+      return;
+    }
+    await executeAssignDuplicate(entry, existing);
+  }
+
+  async function handleConfirmCreateFolderModal(e: React.FormEvent) {
+    e.preventDefault();
+    if (!createFolderModal) return;
+    const cleanName = createFolderModal.targetName.trim();
+    if (!cleanName) {
+      setCreateFolderError("Enter a folder name first.");
+      createFolderInputRef.current?.focus();
+      return;
+    }
+    if (!isValidFolderSuggestion(cleanName)) {
+      setCreateFolderError(
+        `Invalid folder name '${cleanName}'. Avoid \\ / : * ? " < > |, reserved names, or trailing dots.`,
+      );
+      createFolderInputRef.current?.focus();
+      return;
+    }
+    setCreateFolderError(null);
+    setBusyId("create-folder-modal");
+    try {
+      if (createFolderModal.mode === "duplicate") {
+        const entry = createFolderModal.entries[0];
+        const snap = await invoke<AppSnapshot>("assign_duplicate_file", {
+          entryId: entry.from_disk ? null : entry.id,
+          fileName: entry.file_name,
+          folderName: cleanName,
+        });
+        setSnapshot(snap);
+        setDupMoveOpenId(null);
+        setDupChoice((prev) => {
+          const next = { ...prev };
+          delete next[entry.id];
+          return next;
+        });
+        setCreateFolderModal(null);
+        setInfoNotice(`Created ${cleanName}/ and moved "${entry.file_name}".`);
+        return;
+      }
+
+      const learnKw =
+        createFolderModal.saveRule && createFolderModal.learnKeyword
+          ? createFolderModal.learnKeyword
+          : null;
+      const res = await invoke<BatchAssignResult>("assign_not_sure_batch", {
+        items: createFolderModal.entries.map((item) => ({
+          entry_id: item.id,
+          file_name: item.file_name,
+        })),
+        folderName: cleanName,
+        learnKeyword: learnKw,
+      });
+      setSnapshot(res.snapshot);
+      if (res.errors.length > 0) {
+        setCreateFolderError(
+          res.moved > 0
+            ? `Moved ${res.moved} file${res.moved === 1 ? "" : "s"}, but ${res.errors.length} failed: ${res.errors[0]}`
+            : res.errors[0],
+        );
+        return;
+      }
+      if (createFolderModal.sourceKey === "bulk") {
+        setSelectedActivityIds({});
+        setBulkMoveOpen(false);
+        setBulkTarget("");
+      } else {
+        setGroupSelected((prev) => {
+          const next = { ...prev };
+          for (const item of createFolderModal.entries) delete next[item.id];
+          return next;
+        });
+        setGroupChoice((prev) => {
+          const next = { ...prev };
+          delete next[createFolderModal.sourceKey];
+          return next;
+        });
+      }
+      setCreateFolderModal(null);
+      setInfoNotice(
+        `Created ${cleanName}/ and moved ${res.moved} file${res.moved === 1 ? "" : "s"}${learnKw ? ` (rule saved for "${learnKw}")` : ""}.`,
+      );
+    } catch (err) {
+      setCreateFolderError(formatIpcError(err));
     } finally {
       setBusyId(null);
     }
@@ -1739,23 +2024,34 @@ export default function App() {
 
                             <div className="activity-right">
                               {entry.status === "moved" && (
-                                <span className="activity-dest is-sorted">{folderLabel}</span>
+                                <span className="activity-dest is-sorted" title={entry.reason}>
+                                  {folderLabel}
+                                </span>
                               )}
                               {entry.status === "needs_review" && !entry.undone && (
-                                <span className="activity-dest is-review">
-                                  ? {suggested ? `Suggest: ${suggested.toUpperCase()}` : "Not sure"}
+                                <span className="activity-dest is-review" title={entry.reason}>
+                                  ?{" "}
+                                  {entry.suggested_folders?.[0]
+                                    ? `Suggest: ${entry.suggested_folders[0]}`
+                                    : suggested
+                                      ? `Suggest: ${formatFolderSuggestionName(suggested)}`
+                                      : "Not sure"}
                                 </span>
                               )}
                               {entry.status === "duplicate" && !entry.undone && (
-                                <span className="activity-dest is-duplicate">Duplicate</span>
+                                <span className="activity-dest is-duplicate" title={entry.reason}>
+                                  Duplicate
+                                </span>
                               )}
                               {entry.status === "dry_run" && (
-                                <span className="activity-dest is-dry">
+                                <span className="activity-dest is-dry" title={entry.reason}>
                                   Preview: {folderLabel}
                                 </span>
                               )}
                               {(entry.undone || entry.status === "undone") && (
-                                <span className="activity-dest is-undone">Undone</span>
+                                <span className="activity-dest is-undone" title={entry.reason}>
+                                  Undone
+                                </span>
                               )}
                               <span className="activity-time">{formatTime(entry.timestamp_ms)}</span>
                               <div className="activity-actions">
@@ -1829,49 +2125,34 @@ export default function App() {
                 </div>
                 <div className="bulk-bar-actions">
                   {bulkMoveOpen && (
-                    <>
-                      <select
-                        ref={bulkSelectRef}
-                        className={`bulk-select ${bulkError && !bulkTarget ? "bulk-select-error" : ""}`}
+                    <form
+                      className="review-inline-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleBulkMove();
+                      }}
+                    >
+                      <input
+                        ref={bulkInputRef}
+                        list="subject-folders-list"
+                        className={`bulk-input ${bulkError && !bulkTarget.trim() ? "bulk-select-error" : ""}`}
+                        placeholder="Folder name..."
                         aria-label="Destination folder for selected files"
-                        aria-invalid={Boolean(bulkError && !bulkTarget)}
+                        aria-invalid={Boolean(bulkError && !bulkTarget.trim())}
                         value={bulkTarget}
                         onChange={(e) => {
                           setBulkTarget(e.target.value);
                           setBulkError(null);
                         }}
-                      >
-                        <option value="">Choose folder</option>
-                        {subjectFolders.map((folder) => (
-                          <option key={folder} value={folder}>
-                            {folder}
-                          </option>
-                        ))}
-                        <option value={NEW_FOLDER_SENTINEL}>New folder...</option>
-                      </select>
-                      {bulkTarget === NEW_FOLDER_SENTINEL && (
-                        <input
-                          ref={bulkInputRef}
-                          className={`bulk-input ${bulkError && !bulkNewFolder.trim() ? "bulk-select-error" : ""}`}
-                          placeholder="Folder name"
-                          aria-label="New folder name for selected files"
-                          aria-invalid={Boolean(bulkError && !bulkNewFolder.trim())}
-                          value={bulkNewFolder}
-                          onChange={(e) => {
-                            setBulkNewFolder(e.target.value);
-                            setBulkError(null);
-                          }}
-                        />
-                      )}
+                      />
                       <button
-                        type="button"
+                        type="submit"
                         className="bulk-btn"
                         disabled={busyId === "bulk-move"}
-                        onClick={() => void handleBulkMove()}
                       >
                         {busyId === "bulk-move" ? "Moving..." : "Confirm move"}
                       </button>
-                    </>
+                    </form>
                   )}
                   <button
                     type="button"
@@ -1930,6 +2211,11 @@ export default function App() {
                       group.entries.length > 0 && checkedCount === group.entries.length;
                     const partiallyChecked = checkedCount > 0 && !allChecked;
                     const isMoving = busyId === `group-${group.key}`;
+                    const suggestions = buildFolderSuggestions(
+                      group,
+                      subjectFolders,
+                      snapshot.config.rules,
+                    );
                     const toggleSelectAllGroup = (checked: boolean) => {
                       setGroupSelected((prev) => {
                         const next = { ...prev };
@@ -1989,17 +2275,25 @@ export default function App() {
                               </button>
                             )}
                           </div>
-                          <div className="review-group-actions">
-                            <label className="sr-only" htmlFor={`group-sel-${group.key}`}>
-                              Choose folder for {group.label}
+                          <form
+                            className="review-group-actions"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              void handleMoveGroup(group);
+                            }}
+                          >
+                            <label className="sr-only" htmlFor={`group-input-${group.key}`}>
+                              Destination folder for {group.label}
                             </label>
-                            <select
+                            <input
                               ref={(el) => {
-                                groupSelectRefs.current[group.key] = el;
+                                groupInputRefs.current[group.key] = el;
                               }}
-                              id={`group-sel-${group.key}`}
-                              className={`select select-sm ${groupError[group.key] && !chosenFolder ? "input-error" : ""}`}
-                              aria-invalid={Boolean(groupError[group.key] && !chosenFolder)}
+                              id={`group-input-${group.key}`}
+                              list="subject-folders-list"
+                              className={`input input-sm ${groupError[group.key] && !chosenFolder.trim() ? "input-error" : ""}`}
+                              placeholder="Folder name..."
+                              aria-invalid={Boolean(groupError[group.key] && !chosenFolder.trim())}
                               value={chosenFolder}
                               onChange={(e) => {
                                 setGroupChoice((prev) => ({
@@ -2013,46 +2307,11 @@ export default function App() {
                                   return next;
                                 });
                               }}
-                            >
-                              <option value="">Choose folder</option>
-                              {subjectFolders.map((folder) => (
-                                <option key={folder} value={folder}>
-                                  {folder}
-                                </option>
-                              ))}
-                              <option value={NEW_FOLDER_SENTINEL}>New folder...</option>
-                            </select>
-                            {chosenFolder === NEW_FOLDER_SENTINEL && (
-                              <input
-                                ref={(el) => {
-                                  groupInputRefs.current[group.key] = el;
-                                }}
-                                className={`input input-sm ${groupError[group.key] && !(groupNewFolder[group.key] ?? "").trim() ? "input-error" : ""}`}
-                                placeholder="New folder..."
-                                aria-label={`New folder name for ${group.label}`}
-                                aria-invalid={Boolean(
-                                  groupError[group.key] && !(groupNewFolder[group.key] ?? "").trim(),
-                                )}
-                                value={groupNewFolder[group.key] ?? ""}
-                                onChange={(e) => {
-                                  setGroupNewFolder((prev) => ({
-                                    ...prev,
-                                    [group.key]: e.target.value,
-                                  }));
-                                  setGroupError((prev) => {
-                                    if (!prev[group.key]) return prev;
-                                    const next = { ...prev };
-                                    delete next[group.key];
-                                    return next;
-                                  });
-                                }}
-                              />
-                            )}
+                            />
                             <button
-                              type="button"
+                              type="submit"
                               className="btn btn-primary btn-sm"
                               disabled={isMoving}
-                              onClick={() => void handleMoveGroup(group)}
                             >
                               {isMoving
                                 ? "Moving..."
@@ -2060,13 +2319,36 @@ export default function App() {
                                   ? `Move ${checkedCount}`
                                   : "Move all"}
                             </button>
-                          </div>
+                          </form>
                           {groupError[group.key] && (
                             <p className="review-group-error" role="alert">
                               {groupError[group.key]}
                             </p>
                           )}
                         </div>
+
+                        {suggestions.length > 0 && (
+                          <div className="review-suggestions">
+                            <span className="review-suggestions-label">Suggested:</span>
+                            {suggestions.map((suggestion) => (
+                              <button
+                                key={suggestion.name}
+                                type="button"
+                                className={`btn-suggest ${suggestion.isNew ? "btn-suggest-new" : ""}`}
+                                disabled={isMoving || busyId === "create-folder-modal"}
+                                title={
+                                  suggestion.isNew
+                                    ? `Create "${suggestion.name}" folder and move ${checkedCount > 0 ? checkedCount : group.entries.length} file(s)`
+                                    : `Move ${checkedCount > 0 ? checkedCount : group.entries.length} file(s) to ${suggestion.name}/`
+                                }
+                                onClick={() => void handleMoveGroup(group, suggestion.name)}
+                              >
+                                {suggestion.isNew ? <IconPlus /> : <IconFolder />}
+                                <span>{suggestion.name}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
 
                         <div className="review-group-files">
                           {visibleEntries.map((entry) => (
@@ -2269,14 +2551,22 @@ export default function App() {
                         </div>
 
                         {moveOpen && (
-                          <div className="dup-move-drawer">
-                            <label className="sr-only" htmlFor={`dup-select-${entry.id}`}>
+                          <form
+                            className="dup-move-drawer"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              void handleAssignDuplicate(entry);
+                            }}
+                          >
+                            <label className="sr-only" htmlFor={`dup-input-${entry.id}`}>
                               Move duplicate {entry.file_name} to folder
                             </label>
-                            <select
-                              id={`dup-select-${entry.id}`}
-                              className={`select select-sm ${dupError[entry.id] && !rawDupChoice ? "input-error" : ""}`}
-                              aria-invalid={Boolean(dupError[entry.id] && !rawDupChoice)}
+                            <input
+                              id={`dup-input-${entry.id}`}
+                              list="subject-folders-list"
+                              className={`input input-sm ${dupError[entry.id] && !rawDupChoice.trim() ? "input-error" : ""}`}
+                              placeholder="Folder name..."
+                              aria-invalid={Boolean(dupError[entry.id] && !rawDupChoice.trim())}
                               value={rawDupChoice}
                               onChange={(e) => {
                                 setDupChoice((prev) => ({
@@ -2290,49 +2580,15 @@ export default function App() {
                                   return next;
                                 });
                               }}
-                            >
-                              {subjectFolders.length === 0 && (
-                                <option value="">No folders yet</option>
-                              )}
-                              {subjectFolders.map((folder) => (
-                                <option key={folder} value={folder}>
-                                  {folder}
-                                </option>
-                              ))}
-                              <option value={NEW_FOLDER_SENTINEL}>New folder...</option>
-                            </select>
-                            {rawDupChoice === NEW_FOLDER_SENTINEL && (
-                              <input
-                                className={`input input-sm ${dupError[entry.id] && !(dupNewFolder[entry.id] ?? "").trim() ? "input-error" : ""}`}
-                                placeholder="New folder..."
-                                aria-label={`New folder for ${entry.file_name}`}
-                                aria-invalid={Boolean(
-                                  dupError[entry.id] && !(dupNewFolder[entry.id] ?? "").trim(),
-                                )}
-                                value={dupNewFolder[entry.id] ?? ""}
-                                onChange={(e) => {
-                                  setDupNewFolder((prev) => ({
-                                    ...prev,
-                                    [entry.id]: e.target.value,
-                                  }));
-                                  setDupError((prev) => {
-                                    if (!prev[entry.id]) return prev;
-                                    const next = { ...prev };
-                                    delete next[entry.id];
-                                    return next;
-                                  });
-                                }}
-                              />
-                            )}
+                            />
                             <button
-                              type="button"
+                              type="submit"
                               className="btn btn-primary btn-sm"
                               disabled={busyId === entry.id}
-                              onClick={() => void handleAssignDuplicate(entry)}
                             >
                               Move here
                             </button>
-                          </div>
+                          </form>
                         )}
 
                         {dupError[entry.id] && (
@@ -3232,6 +3488,126 @@ export default function App() {
             </div>
           </div>
         )}
+        {createFolderModal && (
+          <div className="modal-backdrop">
+            <form
+              className="scan-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="create-folder-modal-title"
+              onSubmit={(e) => void handleConfirmCreateFolderModal(e)}
+            >
+              <div className="scan-modal-head">
+                <div>
+                  <div className="scan-modal-title-row">
+                    <IconFolder />
+                    <h2 id="create-folder-modal-title">Create folder &amp; move files</h2>
+                  </div>
+                  <p className="scan-modal-sub">
+                    Create a new folder in I-Ligpit Library and move{" "}
+                    {createFolderModal.entries.length} file
+                    {createFolderModal.entries.length === 1 ? "" : "s"}.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-quiet btn-sm"
+                  aria-label="Close create folder dialog"
+                  disabled={Boolean(busyId)}
+                  onClick={() => {
+                    setCreateFolderModal(null);
+                    setCreateFolderError(null);
+                  }}
+                >
+                  <IconClose />
+                </button>
+              </div>
+
+              <div className="field">
+                <label htmlFor="create-folder-modal-input">Folder name</label>
+                <input
+                  ref={createFolderInputRef}
+                  id="create-folder-modal-input"
+                  className={`input ${createFolderError ? "input-error" : ""}`}
+                  placeholder="e.g. IT-301"
+                  aria-invalid={Boolean(createFolderError)}
+                  value={createFolderModal.targetName}
+                  onChange={(e) => {
+                    setCreateFolderModal((prev) =>
+                      prev ? { ...prev, targetName: e.target.value } : prev,
+                    );
+                    setCreateFolderError(null);
+                  }}
+                />
+              </div>
+
+              <div className="create-folder-preview" aria-label="Files to move">
+                {createFolderModal.entries.slice(0, 3).map((item) => (
+                  <span key={item.id} className="create-folder-preview-item" title={item.file_name}>
+                    {item.file_name}
+                  </span>
+                ))}
+                {createFolderModal.entries.length > 3 && (
+                  <span className="create-folder-preview-more">
+                    +{createFolderModal.entries.length - 3} more file
+                    {createFolderModal.entries.length - 3 === 1 ? "" : "s"}
+                  </span>
+                )}
+              </div>
+
+              {createFolderModal.mode === "review" && createFolderModal.learnKeyword && (
+                <label className="scan-modal-option">
+                  <input
+                    type="checkbox"
+                    checked={createFolderModal.saveRule}
+                    onChange={(e) =>
+                      setCreateFolderModal((prev) =>
+                        prev ? { ...prev, saveRule: e.target.checked } : prev,
+                      )
+                    }
+                  />
+                  <span>
+                    Also save rule for &ldquo;{createFolderModal.learnKeyword}&rdquo; so future
+                    files sort here
+                  </span>
+                </label>
+              )}
+
+              {createFolderError && (
+                <p className="inline-error" role="alert">
+                  {createFolderError}
+                </p>
+              )}
+
+              <div className="scan-modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={Boolean(busyId)}
+                  onClick={() => {
+                    setCreateFolderModal(null);
+                    setCreateFolderError(null);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={Boolean(busyId)}
+                >
+                  {busyId === "create-folder-modal" ? "Creating..." : "Create & move"}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        <datalist id="subject-folders-list">
+          {subjectFolders.map((folder) => (
+            <option key={folder} value={folder} />
+          ))}
+        </datalist>
       </main>
     </div>
   );

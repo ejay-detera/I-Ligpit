@@ -122,6 +122,7 @@ export interface HistoryEntry {
   undone: boolean;
   user_dropped?: boolean;
   from_disk?: boolean;
+  suggested_folders?: string[];
 }
 
 export interface AppSnapshot {
