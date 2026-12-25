@@ -1,4 +1,6 @@
-use crate::config::{now_unix_ms, read_json_or_default, write_json_atomic};
+use crate::config::{
+    now_unix_ms, read_json_or_default, read_json_or_recover, write_json_atomic,
+};
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -49,6 +51,10 @@ pub struct HistoryStore {
 impl HistoryStore {
     pub fn load(path: &Path) -> AppResult<Self> {
         read_json_or_default(path, Self::default)
+    }
+
+    pub fn load_or_recover(path: &Path) -> AppResult<(Self, Option<String>)> {
+        read_json_or_recover(path, Self::default)
     }
 
     pub fn save(&self, path: &Path) -> AppResult<()> {

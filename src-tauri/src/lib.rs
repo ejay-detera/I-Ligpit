@@ -10,9 +10,9 @@ pub mod watcher;
 
 use classifier::RulePreviewResult;
 use config::{
-    dedup_paths, list_files_in_dir, migrate_legacy_mascot_config, normalized_path_key, now_unix_ms,
-    read_json_or_default, write_json_atomic, AppConfig, DiskFileItem, MascotMode, MascotPosition,
-    PeekEdge, SubjectRule,
+    cleanup_stale_temp_files, dedup_paths, list_files_in_dir, migrate_legacy_mascot_config,
+    normalized_path_key, now_unix_ms, read_json_or_recover, write_json_atomic, AppConfig,
+    DiskFileItem, MascotMode, MascotPosition, PeekEdge, SubjectRule,
 };
 use duplicates::{sha256_file_bounded, HashIndex, MAX_HASH_BYTES};
 use error::{AppError, AppResult};
@@ -29,7 +29,7 @@ use notify::RecommendedWatcher;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -47,6 +47,7 @@ const GLOBAL_SHORTCUT_LABEL: &str = "Alt+Shift+S";
 const MAX_SCAN_BATCH: usize = 50;
 const SCAN_CHECKPOINT_EVERY: usize = 5;
 const HEAVY_PACE_MS: u64 = 45;
+static NEXT_SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ScanProgress {
@@ -168,6 +169,7 @@ fn default_global_shortcut() -> Shortcut {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppSnapshot {
+    pub snapshot_seq: u64,
     pub config: AppConfig,
     pub subject_folders: Vec<String>,
     pub history: Vec<HistoryEntry>,
@@ -176,6 +178,7 @@ pub struct AppSnapshot {
     pub shortcut_status: Option<String>,
     pub autostart_enabled: bool,
     pub default_download_dir: Option<String>,
+    pub startup_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -296,6 +299,7 @@ struct CoreState {
     dry_run_seen: HashSet<String>,
     not_sure_seen: HashSet<String>,
     cached_pending_review: usize,
+    startup_warning: Option<String>,
 }
 
 pub struct ManagedState(Mutex<CoreState>);
@@ -314,6 +318,7 @@ impl CoreState {
             .ok()
             .map(|p| mover::clean_path(p).to_string_lossy().into_owned());
         Ok(AppSnapshot {
+            snapshot_seq: NEXT_SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed),
             config: self.config.clone(),
             subject_folders: self.config.list_subject_folders()?,
             history: reconciled,
@@ -322,6 +327,7 @@ impl CoreState {
             shortcut_status: self.shortcut_status.clone(),
             autostart_enabled,
             default_download_dir,
+            startup_warning: self.startup_warning.clone(),
         })
     }
 
@@ -2854,6 +2860,9 @@ fn create_companion_windows(app: &AppHandle) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app, None);
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
@@ -2966,24 +2975,39 @@ pub fn run() {
             let handle = app.handle().clone();
             let (default_watched, default_dest, data_dir) = default_paths(&handle);
             let _ = migrate_legacy_snapshelf_data(&data_dir);
+            cleanup_stale_temp_files(&data_dir);
             let config_path = data_dir.join("config.json");
             let hash_index_path = data_dir.join("hashes.json");
             let history_path = data_dir.join("history.json");
 
-            let mut config = read_json_or_default(&config_path, || {
+            let mut startup_warnings: Vec<String> = Vec::new();
+            let (mut config, config_warn) = read_json_or_recover(&config_path, || {
                 AppConfig::with_defaults(default_watched, default_dest)
             })?;
+            if let Some(w) = config_warn {
+                startup_warnings.push(w);
+            }
             let migrated = migrate_legacy_mascot_config(&mut config);
-            let show_main_on_boot = !config.first_run_completed;
-            if show_main_on_boot {
+            let (hash_index, hash_warn) = HashIndex::load_or_recover(&hash_index_path)?;
+            if let Some(w) = hash_warn {
+                startup_warnings.push(w);
+            }
+            let (history, hist_warn) = HistoryStore::load_or_recover(&history_path)?;
+            if let Some(w) = hist_warn {
+                startup_warnings.push(w);
+            }
+            let startup_warning = if startup_warnings.is_empty() {
+                None
+            } else {
+                Some(startup_warnings.join(" "))
+            };
+            let show_main_on_boot = !config.first_run_completed || startup_warning.is_some();
+            if !config.first_run_completed {
                 config.first_run_completed = true;
                 write_json_atomic(&config_path, &config)?;
             } else if migrated || !config_path.exists() {
                 write_json_atomic(&config_path, &config)?;
             }
-
-            let hash_index = HashIndex::load(&hash_index_path)?;
-            let history = HistoryStore::load(&history_path)?;
 
             let tray = build_tray(
                 &handle,
@@ -3040,6 +3064,7 @@ pub fn run() {
                 dry_run_seen: HashSet::new(),
                 not_sure_seen: HashSet::new(),
                 cached_pending_review: initial_pending_review,
+                startup_warning,
             })));
 
             if let Err(err) = create_companion_windows(&handle) {
