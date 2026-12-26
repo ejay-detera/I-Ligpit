@@ -72,6 +72,8 @@ describe("isValidFolderSuggestion", () => {
     expect(isValidFolderSuggestion("Not sure")).toBe(false);
     expect(isValidFolderSuggestion("_Duplicates")).toBe(false);
     expect(isValidFolderSuggestion("CON")).toBe(false);
+    expect(isValidFolderSuggestion("CONIN$")).toBe(false);
+    expect(isValidFolderSuggestion("CONOUT$")).toBe(false);
     expect(isValidFolderSuggestion("trail.")).toBe(false);
     expect(isValidFolderSuggestion("../escape")).toBe(false);
   });

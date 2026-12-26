@@ -594,6 +594,8 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       expect.soft(fs.existsSync(readLocked), "Shared-read-locked file remains intact in watched").toBe(true);
       expect.soft(fs.existsSync(path.join(QA_LIBRARY, "School", "lecture_exclusive_lock.pdf")), "Exclusive-locked file not copied/moved").toBe(false);
       expect.soft(fs.existsSync(path.join(QA_LIBRARY, "School", "lecture_shared_read_lock.pdf")), "Shared-read-locked file not copied/moved").toBe(false);
+      expect.soft(fs.existsSync(path.join(QA_LIBRARY, "School")), "Empty School folder must not remain after locked move fails").toBe(false);
+      expect.soft(lockToastText.some((t) => /open in another program/i.test(t)), "Locked toast says open in another program").toBe(true);
       expect.soft(lockToastText.some((t) => /os error 32/i.test(t)), "Error toast should not leak raw Rust 'os error 32'").toBe(false);
 
       exclProc.kill();
