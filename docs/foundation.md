@@ -1,4 +1,4 @@
-# Foundation: SnapShelf
+# Foundation: I-Ligpit
 
 **Lifecycle:** `Build` (Phase 0 scaffold) · **Owner:** ejay-detera · **Updated:** 2026-12-23
 
@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-SnapShelf is a lightweight Windows background desktop app that watches a student's Downloads and Screenshots folders. Whenever a file finishes saving or a screenshot appears, SnapShelf reads the filename, PDF text, or on-device screenshot text (OCR) and moves it into the right subject folder (e.g., `IT-301`, `Math`, `Receipts`) while flagging duplicates—all 100% on the device with a `Not sure/` safety net and 1-click Undo.
+I-Ligpit is a lightweight Windows background desktop app (with companion mascot **Iggy**) that watches a student's Downloads and Screenshots folders. Whenever a file finishes saving or a screenshot appears, I-Ligpit reads the filename, PDF text, or on-device screenshot text (OCR) and moves it into the right subject folder (e.g., `IT-301`, `Math`, `Receipts`) while flagging duplicates—all 100% on the device with a `Not sure/` safety net and 1-click Undo.
 
 - **Primary users:** College students and young professionals who live out of their laptops and hate manual file management.
 - **System context:** Local-first Windows desktop utility (no backend, no accounts).
@@ -37,6 +37,6 @@ Resolve each question by writing an accepted ADR in [`adr/`](adr/README.md).
 
 | ID | Question | Why it blocks | Status |
 |---|---|---|---|
-| Q1 | Where should `Not sure/` and `_Duplicates/` live by default (inside `Downloads/` vs inside the configured destination root)? | Determines safe move target and user discoverability for Phase 1 | Open (`TBD`) |
-| Q2 | Default starter subject rules (empty onboarding wizard vs sample presets like `Receipts`, `School`, `Screenshots`)? | Shapes first-run UX in Phase 3 | Open (`TBD`) |
+| Q1 | Where should `Not sure/` and `_Duplicates/` live by default? | Resolved: separate `Documents/SnapShelf/` root + notify on `Not sure/` + in-app folder creation | Resolved ([`ADR-0003`](adr/ADR-0003-snapshelf-root-and-starter-presets.md)) |
+| Q2 | Default starter subject rules? | Resolved: `School` and `Screenshots` only (editable and deletable) | Resolved ([`ADR-0003`](adr/ADR-0003-snapshelf-root-and-starter-presets.md)) |
 | Q3 | License & code-signing certificate for public Windows installer distribution? | Required before public SmartScreen-clean releases (Phase 4) | Open (`TBD`) |

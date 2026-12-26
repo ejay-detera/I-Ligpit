@@ -1,4 +1,4 @@
-# SnapShelf — Agent Map
+# I-Ligpit — Agent Map
 
 On-device Windows desktop app that watches Downloads and Screenshots, classifies files locally (filename rules, PDF text, Windows native OCR), moves them into subject folders, flags duplicates without deleting, and supports 1-click Undo. Stack: Tauri v2 (Rust) + React 19 + TypeScript + Vite. Default integration branch: `staging`.
 
@@ -8,7 +8,7 @@ Optional active skills: none required (all rules below apply directly).
 
 | Path | Purpose |
 |---|---|
-| `src/` | React + TypeScript UI (calls typed Tauri commands only) |
+| `src/` | React + TypeScript UI (`src/App.tsx` shell, `src/views/` view modules; calls typed Tauri commands only) |
 | `src/App.css` | Design tokens and styling authority |
 | `src-tauri/src/` | Rust backend: watcher, classifier, OCR, safe mover, undo log |
 | `src-tauri/tauri.conf.json` | Tauri window, bundle, and strict offline CSP authority |

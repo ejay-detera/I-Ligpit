@@ -1,4 +1,4 @@
-# Design System & Anti-Slop Craft: SnapShelf
+# Design System & Anti-Slop Craft: I-Ligpit
 
 **Token authority:** `src/App.css` · **Appearance:** Light & Dark (system-aware, tokens in `src/App.css`) · **Platform:** Windows Desktop (WebView2)
 
@@ -9,7 +9,8 @@
 | Surface | Mode | Audience & primary task | One primary action | Success condition |
 |---|---|---|---|---|
 | Main Window (Activity / Rules / Review) | `Operate` | Student glancing at sorted files, reviewing `Not sure/` & `_Duplicates/`, editing subject rules | `Undo` (on Activity rows) / `Add rule` (on Rules) | Zero panic; instant confidence what moved and why |
-| System Tray Menu | `Operate` | Student mid-class needing fast toggle | `Pause / Resume` or `Open SnapShelf` | One click, zero focus disruption |
+| System Tray Menu | `Operate` | Student mid-class needing fast toggle | `Pause / Resume` or `Open I-Ligpit` | One click, zero focus disruption |
+| Iggy Mascot & Quick Helper Popover | `Operate` (companion) | Student working across apps wanting glanceable status, quick Undo, or drag-and-drop sorting | `Open full app` (popover) / drop file onto Iggy | Instant helper access; hides cleanly on blur or fullscreen |
 
 ## 2. Hard Floor — Anti-Slop Bans (Don't → Do)
 
@@ -26,7 +27,7 @@ Every UI screen and component must clear this floor. Intentional exceptions must
 - Don't add decorative pill-shaped status tags, eyebrow/kicker badges above headings, or hype chips → **Do** let plain hierarchy and crisp icon+label status speak.
 - Don't add redundant labels repeating what the heading already says → **Do** delete redundant kickers and eyebrows.
 - Don't italicize random mid-headline words for faux editorial flair → **Do** keep headline weight/style deliberate and clean.
-- Don't add `FIG//` annotation stamps, blueprint grids, section numbers (`01 / 02`), gradients (gradient text, fills, or borders), glassmorphism/backdrop-blur crutches, ambient neon/purple glows, or decorative sparkles → **Do** use flat intentional surfaces, crisp borders/spacing, and solid theme tokens.
+- Don't add `FIG//` annotation stamps, blueprint grids, section numbers (`01 / 02`), gradients (gradient text, fills, or borders), glassmorphism/backdrop-blur crutches, ambient neon/purple glows, or decorative sparkles → **Do** use flat intentional surfaces, crisp borders/spacing, and solid theme tokens. *Scoped exception (user-approved redesign):* the Activity banner may use the blue gradient; the right status column and the Iggy popover may use the gradient with a frosted glass panel. Glass must have a solid fallback under reduced transparency and keep body text at 4.5:1 or higher. No other surface uses gradients or glass.
 
 **Color, Geometry, Typography & Icons**
 - Don't hardcode arbitrary hex colors or use flat gray wash / rainbow palettes → **Do** use `src/App.css` tokens with one restrained accent for focus/action.
@@ -39,7 +40,7 @@ Every UI screen and component must clear this floor. Intentional exceptions must
 
 **States, Motion & Touch**
 - Don't ship happy-path-only screenshots → **Do** handle loading, empty, error, permission-denied, missing-folder, and undo-conflict states visibly.
-- Don't add decorative looping animations → **Do** animate state transitions and undo feedback subtly (respect `prefers-reduced-motion`).
+- Don't add decorative looping animations → **Do** animate state transitions and undo feedback subtly (respect `prefers-reduced-motion`). *Scoped exception (`ADR-0004`):* the `mascot` companion window uses calm idle breathing and brief reaction animations gated by `prefers-reduced-motion`, fullscreen auto-tuck, `0 FPS` sleep when hidden/paused, and a 1-click Hide/Disable toggle.
 - Don't ship cramped controls or keyboard traps → **Do** support keyboard navigation, visible focus rings, and generous hit targets.
 
 ## 3. Creative Freedom Above the Floor

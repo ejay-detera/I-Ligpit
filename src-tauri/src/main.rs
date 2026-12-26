@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    snapshelf_lib::run()
+    i_ligpit_lib::run()
 }
