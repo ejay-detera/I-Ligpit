@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { IconCopy } from "../components/Icons";
+import { IconCopy, IconSearch } from "../components/Icons";
 import { AppSnapshot, formatIpcError, HistoryEntry } from "../types";
+import { fuzzyMatches } from "./search";
 import {
   baseName,
   CreateFolderModalState,
@@ -40,13 +41,26 @@ export function DuplicatesView({
   onScrollTop,
 }: DuplicatesViewProps) {
   const [dupPage, setDupPage] = useState(1);
+  const [dupSearch, setDupSearch] = useState("");
   const [dupMoveOpenId, setDupMoveOpenId] = useState<string | null>(null);
   const [dupChoice, setDupChoice] = useState<Record<string, string>>({});
   const [dupError, setDupError] = useState<Record<string, string>>({});
   const [dupConfirmDeleteId, setDupConfirmDeleteId] = useState<string | null>(null);
 
   const listRef = useRef<HTMLDivElement | null>(null);
-  const dupSlice = paginate(duplicateEntries, dupPage, DUP_PAGE_SIZE);
+  const filteredDuplicates = useMemo(
+    () =>
+      duplicateEntries.filter((entry) =>
+        fuzzyMatches(dupSearch, [
+          entry.file_name,
+          entry.destination_path,
+          entry.duplicate_of,
+          entry.reason,
+        ]),
+      ),
+    [duplicateEntries, dupSearch],
+  );
+  const dupSlice = paginate(filteredDuplicates, dupPage, DUP_PAGE_SIZE);
 
   function goToPage(next: number) {
     setDupPage(next);
@@ -137,6 +151,27 @@ export function DuplicatesView({
 
   return (
     <section className="panel panel-paged panel-transparent" aria-label="Flagged duplicates">
+      {duplicateEntries.length > 0 && (
+        <div className="search-wrap">
+          <span className="search-icon" aria-hidden="true">
+            <IconSearch />
+          </span>
+          <label className="sr-only" htmlFor="dup-search">
+            Search duplicates
+          </label>
+          <input
+            id="dup-search"
+            type="search"
+            className="search-input"
+            placeholder="Search duplicates, originals, or reason"
+            value={dupSearch}
+            onChange={(e) => {
+              setDupSearch(e.target.value);
+              setDupPage(1);
+            }}
+          />
+        </div>
+      )}
       {duplicateEntries.length === 0 ? (
         <div className="panel empty-state">
           <IconCopy />
@@ -145,6 +180,12 @@ export function DuplicatesView({
             Files with identical SHA-256 content are moved to {destRoot}\_Duplicates and
             never deleted automatically.
           </p>
+        </div>
+      ) : filteredDuplicates.length === 0 ? (
+        <div className="panel empty-state">
+          <IconSearch />
+          <h2>No duplicates match this search</h2>
+          <p>Try clearing the search query.</p>
         </div>
       ) : (
         <>

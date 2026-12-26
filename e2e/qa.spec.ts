@@ -265,11 +265,31 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       await page.locator(".hero").getByRole("button", { name: "Resume sorting" }).click();
       await expect(page.locator(".hero-title")).toContainText("Iggy is watching");
 
-      // 5. Activity filter Not sure, floating bulk bar, keyword suggestion, Create-folder modal validation & Ctrl+Z guard
+      // 4b. Fuzzy search on Activity (typo + punctuation + empty state)
+      await page.locator("#activity-search").fill("resme");
+      await expect(page.locator(".activity-row", { hasText: "E-jay-Detera-Resume.pdf" })).toBeVisible();
+      await page.locator("#activity-search").fill("it301");
+      await expect(page.locator(".activity-row", { hasText: "IT-301_Lecture1.pdf" })).toBeVisible();
+      await page.locator("#activity-search").fill("zzzznomatch");
+      await expect(page.getByText("No files match this filter")).toBeVisible();
+      await page.locator("#activity-search").fill("");
+
+      // 5. Activity filter Not sure, hidden-selection guard, floating bulk bar, keyword suggestion, Create-folder modal validation & Ctrl+Z guard
       await page.getByRole("button", { name: "Not sure", exact: true }).click();
       await expect(page.getByText("E-jay-Detera-Resume.pdf")).toBeVisible();
       await page.locator('input[aria-label="Select E-jay-Detera-Resume.pdf for bulk action"]').check();
       await expect(page.locator(".bulk-bar")).toBeVisible();
+      await expect(page.locator(".bulk-bar")).toContainText("1 file selected");
+
+      // Hidden ticked file must not appear in bulk count or stay actionable
+      await page.locator("#activity-search").fill("corrupt.pdf");
+      await expect(page.locator(".bulk-bar")).toHaveCount(0);
+      await page.locator('input[aria-label="Select corrupt.pdf for bulk action"]').check();
+      await expect(page.locator(".bulk-bar")).toContainText("1 file selected");
+      await page.locator('input[aria-label="Select corrupt.pdf for bulk action"]').uncheck();
+      await page.locator("#activity-search").fill("");
+      await expect(page.locator(".bulk-bar")).toContainText("1 file selected");
+
       await page.getByRole("button", { name: "Move to..." }).click();
       await shot(page, "11-bulk-bar-floating");
 
@@ -319,10 +339,16 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       await expect(page.locator("#create-folder-modal-title")).toHaveCount(0);
       expect.soft(fs.existsSync(path.join(QA_LIBRARY, "Resume", "E-jay-Detera-Resume.pdf")), "Resume moved").toBe(true);
 
-      // 6. Duplicates view: check Move drawer pre-fill bug & Recycle copy
+      // 6. Duplicates view: fuzzy search, empty state, Move drawer blank input & Recycle copy
       await page.getByRole("button", { name: /Duplicates/i }).click();
       await expect(page.locator(".dup-card").first()).toBeVisible();
       await shot(page, "13-duplicates-dark");
+      await page.locator("#dup-search").fill("lectrue");
+      await expect(page.locator(".dup-card").first()).toBeVisible();
+      await page.locator("#dup-search").fill("zzzznomatch");
+      await expect(page.getByText("No duplicates match this search")).toBeVisible();
+      await page.locator("#dup-search").fill("");
+      await expect(page.locator(".dup-card").first()).toBeVisible();
       await page.locator(".dup-card").first().getByRole("button", { name: "Move" }).click();
       const dupInputVal = await page.locator('.dup-move-drawer input').first().inputValue();
       console.log(`[QA CHECK] Duplicates Move input initial value = "${dupInputVal}"`);
@@ -385,8 +411,15 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       console.log(`[QA CHECK] Standalone create folder "CONIN$" created on disk = ${coninCreated}`);
       expect.soft(coninCreated, "Reserved Windows name CONIN$ should be rejected").toBe(false);
 
-      // 8. Check Reviews view + pagination/suggestions
+      // 8. Check Reviews view + fuzzy search + pagination/suggestions
       await page.getByRole("button", { name: /Needs review/i }).click();
+      await expect(page.locator("#review-search")).toBeVisible();
+      await page.locator("#review-search").fill("corupt");
+      await expect(page.locator(".review-file-name", { hasText: "corrupt.pdf" })).toBeVisible();
+      await page.locator("#review-search").fill("zzzznomatch");
+      await expect(page.getByText("No files match this search")).toBeVisible();
+      await page.locator("#review-search").fill("");
+      await expect(page.locator(".review-group").first()).toBeVisible();
       await shot(page, "17-review-dark");
 
       // 9. Missing watched folder warning test (safe: add QA_WATCHED_2 directly via config? restart? no, delete dir after launch!)
@@ -480,6 +513,7 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
 
       // Close scan modal and test pagination Go to jump
       await page.keyboard.press("Escape");
+      const firstPageFile = await page.locator(".activity-name").first().innerText();
       const jumpInput = page.locator(".pagination-jump-input");
       await expect(jumpInput).toBeVisible();
       await jumpInput.fill("5");
@@ -492,6 +526,12 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       await page.getByRole("button", { name: "Go", exact: true }).click();
       const summaryAfter999 = await page.locator(".pagination-summary").first().innerText();
       console.log(`[QA CHECK] Pagination jump 999 -> "${summaryAfter999}"`);
+
+      // Searching resets pagination back to page 1
+      await page.locator("#activity-search").fill(firstPageFile);
+      await expect(page.locator(".activity-row", { hasText: firstPageFile }).first()).toBeVisible();
+      await page.locator("#activity-search").fill("");
+      await expect(page.locator(".pagination-summary").first()).toContainText("Showing 1–7");
 
       // Test Pause sorting blocks Scan now cleanly and shows Resume
       await page.getByRole("button", { name: "Pause sorting" }).click();
