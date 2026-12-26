@@ -2,7 +2,7 @@
 name = "i-ligpit"
 version = "0.1.0"
 description = "On-device Downloads and Screenshots auto-sorter for students"
-authors = ["you"]
+authors = ["Dev ED"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

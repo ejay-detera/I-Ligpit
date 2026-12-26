@@ -624,6 +624,34 @@ export function SettingsView({
             </div>
           </div>
         </section>
+
+        <section className="settings-card">
+          <h2>About</h2>
+          <div className="settings-check-list">
+            <div className="settings-reverse-row">
+              <span className="settings-check-copy">
+                <span className="settings-check-title">I-Ligpit 0.1.0 Beta, by Dev ED</span>
+                <span className="field-hint">
+                  Private beta, please do not share. Report bugs by email: edetera41@gmail.com
+                </span>
+                <span className="field-hint">
+                  Crash logs are saved locally in error.log without file contents or OCR text.
+                </span>
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() =>
+                  void invoke("open_data_folder").catch((err) =>
+                    setBannerError(formatIpcError(err)),
+                  )
+                }
+              >
+                Open data folder
+              </button>
+            </div>
+          </div>
+        </section>
       </div>
 
       {reverseAllTarget && (

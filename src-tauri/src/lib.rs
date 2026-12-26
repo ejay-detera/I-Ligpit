@@ -1673,6 +1673,74 @@ fn open_main_window(view: Option<String>, app: AppHandle) -> AppResult<()> {
     Ok(())
 }
 
+const MAX_ERROR_LOG_BYTES: u64 = 256 * 1024;
+
+fn append_error_log(data_dir: &Path, category: &str, message: &str) {
+    use std::io::Write;
+
+    let _ = std::fs::create_dir_all(data_dir);
+    let log_path = data_dir.join("error.log");
+    if let Ok(meta) = std::fs::metadata(&log_path)
+        && meta.len() >= MAX_ERROR_LOG_BYTES
+    {
+        let backup = data_dir.join("error.log.old");
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(&log_path, &backup);
+    }
+    let clean: String = message
+        .chars()
+        .take(500)
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect();
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        let _ = writeln!(file, "[{}] [{}] {}", config::now_unix_ms(), category, clean);
+    }
+}
+
+fn install_panic_logger(data_dir: PathBuf) {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "panic payload omitted".to_string()
+        };
+        append_error_log(&data_dir, "panic", &format!("{loc} {msg}"));
+        prev(info);
+    }));
+}
+
+#[tauri::command]
+fn open_data_folder(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<()> {
+    require_main_window(&window)?;
+    let dir = {
+        let guard = lock_state(&state)?;
+        guard
+            .config_path
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| AppError::FileNotFound("Data folder not found".to_string()))?
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    app.opener()
+        .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|e| AppError::Io(format!("Unable to open data folder: {e}")))
+}
+
 #[tauri::command]
 fn open_destination_root(app: AppHandle, state: State<'_, ManagedState>) -> AppResult<()> {
     let root = {
@@ -3432,6 +3500,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let (default_watched, default_dest, data_dir) = default_paths(&handle);
+            install_panic_logger(data_dir.clone());
             let _ = migrate_legacy_snapshelf_data(&data_dir);
             cleanup_stale_temp_files(&data_dir);
             let config_path = data_dir.join("config.json");
@@ -3462,7 +3531,9 @@ pub fn run() {
             let startup_warning = if startup_warnings.is_empty() {
                 None
             } else {
-                Some(startup_warnings.join(" "))
+                let joined = startup_warnings.join(" ");
+                append_error_log(&data_dir, "startup", &joined);
+                Some(joined)
             };
             let args: Vec<String> = std::env::args().collect();
             let show_main_on_boot = !launched_from_autostart(&args)
@@ -3569,6 +3640,7 @@ pub fn run() {
             toggle_popover,
             hide_popover,
             open_main_window,
+            open_data_folder,
             open_destination_root,
             open_mascot_menu,
             add_rule,
@@ -4017,5 +4089,20 @@ mod tests {
         assert!(!any_dir_returned(std::slice::from_ref(&gone)));
         std::fs::create_dir_all(&gone).unwrap();
         assert!(any_dir_returned(std::slice::from_ref(&gone)));
+    }
+
+    #[test]
+    fn append_error_log_writes_single_line_and_rotates() {
+        let tmp = tempfile::tempdir().unwrap();
+        append_error_log(tmp.path(), "startup", "line1\nline2");
+        let log_path = tmp.path().join("error.log");
+        let contents = std::fs::read_to_string(&log_path).unwrap();
+        assert!(contents.contains("[startup] line1 line2"));
+
+        std::fs::write(&log_path, vec![b'x'; MAX_ERROR_LOG_BYTES as usize]).unwrap();
+        append_error_log(tmp.path(), "panic", "rotated");
+        assert!(tmp.path().join("error.log.old").exists());
+        let after = std::fs::read_to_string(&log_path).unwrap();
+        assert!(after.contains("[panic] rotated"));
     }
 }

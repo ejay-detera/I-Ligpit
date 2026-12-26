@@ -672,6 +672,7 @@ export default function App() {
         <div className="brand">
           <BrandMark className="brand-mark" />
           <span>I-Ligpit</span>
+          <span className="beta-pill">Beta</span>
         </div>
 
         <nav className="nav">
