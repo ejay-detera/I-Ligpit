@@ -415,6 +415,12 @@ pub fn needs_content_extraction(path: &Path, rules: &[SubjectRule]) -> bool {
 
         let matched = if kws.is_empty() {
             !exts.is_empty()
+        } else if rule.id == "preset-school" {
+            let fn_distinct = kws
+                .iter()
+                .filter(|kw| count_keyword_hits(&fn_tokens, kw) > 0)
+                .count();
+            fn_distinct >= 2 || (fn_distinct >= 1 && has_course_code(&file_stem))
         } else {
             kws.iter().any(|kw| count_keyword_hits(&fn_tokens, kw) > 0)
         };
@@ -680,6 +686,11 @@ mod tests {
 
         let course_plus_kw = classify_file(Path::new("IT-301_Lecture_04.pdf"), &rules, None);
         assert!(matches!(course_plus_kw, ClassifyOutcome::Matched { folder, .. } if folder == "School"));
+
+        assert!(needs_content_extraction(Path::new("live_watch_homework.pdf"), &rules));
+        assert!(needs_content_extraction(Path::new("blood_exam_results.pdf"), &rules));
+        assert!(!needs_content_extraction(Path::new("IT-301_Lecture_04.pdf"), &rules));
+        assert!(!needs_content_extraction(Path::new("midterm_exam_review.pdf"), &rules));
     }
 
     #[test]
@@ -893,7 +904,7 @@ mod tests {
     fn needs_content_extraction_gates_catchalls_and_skips_specific_user_matches() {
         let mut rules = starter_presets();
         assert!(needs_content_extraction(Path::new("Screenshot 2026-12-25.png"), &rules));
-        assert!(!needs_content_extraction(Path::new("midterm_notes.pdf"), &rules));
+        assert!(!needs_content_extraction(Path::new("midterm_exam_notes.pdf"), &rules));
         assert!(!needs_content_extraction(Path::new("video_lecture.mp4"), &rules));
 
         rules.push(SubjectRule {

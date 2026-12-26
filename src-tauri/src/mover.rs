@@ -2124,7 +2124,7 @@ mod tests {
     #[test]
     fn prepare_drop_batch_skips_extraction_for_filename_matches_and_drops_ocr_text() {
         let (tmp, _downloads, cfg) = setup_env();
-        let f_match = tmp.path().join("midterm_notes.pdf");
+        let f_match = tmp.path().join("midterm_exam_notes.pdf");
         let f_unsure = tmp.path().join("mystery.pdf");
         fs::write(&f_match, b"filename match").unwrap();
         fs::write(&f_unsure, b"needs content").unwrap();
