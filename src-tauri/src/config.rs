@@ -116,6 +116,8 @@ pub struct AppConfig {
     pub tutorial_completed: bool,
     #[serde(default = "default_true")]
     pub shortcut_enabled: bool,
+    #[serde(default)]
+    pub auto_watch_screenshots: bool,
 }
 
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
@@ -226,12 +228,13 @@ impl AppConfig {
             watched_dirs,
             destination_root,
             dry_run: true,
-            paused: false,
+            paused: true,
             rules: starter_presets(),
             mascot: MascotConfig::default(),
             first_run_completed: false,
             tutorial_completed: false,
             shortcut_enabled: true,
+            auto_watch_screenshots: false,
         }
     }
 
@@ -415,6 +418,13 @@ impl AppConfig {
                 "Folder '{}' is not in watched list",
                 dir.display()
             )));
+        }
+        if dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("Screenshots"))
+        {
+            self.auto_watch_screenshots = false;
         }
         Ok(())
     }
@@ -1087,6 +1097,17 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("fixed local drive"));
         assert_eq!(cfg.destination_root, initial);
+    }
+
+    #[test]
+    fn with_defaults_starts_paused_in_preview_mode() {
+        let tmp = tempdir().unwrap();
+        let cfg = AppConfig::with_defaults(
+            vec![tmp.path().join("Downloads")],
+            tmp.path().join("Library"),
+        );
+        assert!(cfg.paused);
+        assert!(cfg.dry_run);
     }
 
     #[test]

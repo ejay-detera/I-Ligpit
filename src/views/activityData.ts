@@ -21,7 +21,7 @@ export function heroState(
     return {
       kind: "paused",
       title: "Sorting is paused",
-      sub: "New files stay where they are.",
+      sub: "New files stay where they are. Default folder: Downloads.",
     };
   }
   const missing = snapshot.missing_watched_dirs ?? [];

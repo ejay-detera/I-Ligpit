@@ -491,8 +491,15 @@ export function ReviewView({
                               }))
                             }
                           />
-                          <span className="review-file-name" title={entry.destination_path}>
-                            {entry.file_name}
+                          <span className="review-file-meta">
+                            <span className="review-file-name" title={entry.destination_path}>
+                              {entry.file_name}
+                            </span>
+                            {entry.reason && (
+                              <span className="review-file-reason" title={entry.reason}>
+                                {entry.reason}
+                              </span>
+                            )}
                           </span>
                         </label>
                         <div className="row-actions">

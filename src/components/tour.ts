@@ -28,11 +28,11 @@ const PAD = 4;
 
 const BANNER_TEXT: Record<HeroState["kind"], string> = {
   loading: "This banner shows what Iggy is doing.",
-  paused: "Sorting is paused, so new files stay where they are. Press Resume sorting when you are ready.",
+  paused: "Automatic scanning starts paused and watches Downloads by default. Press Resume sorting when you are ready.",
   missing: "A watched folder is missing. Check it in Settings.",
   "no-folder": "No folder is being watched yet. Press Add folder to pick one.",
   scanning: "A scan is running. Its progress shows here.",
-  "dry-run": "Preview mode is on, so nothing moves yet. Press Scan now to see where files would go.",
+  "dry-run": "Preview mode is on and watches Downloads by default, so nothing moves yet. Press Scan now to see where files would go.",
   watching: "Iggy sorts new files as they arrive. Press Scan now to sort files already in a folder.",
 };
 
@@ -47,7 +47,7 @@ export function tourSteps(
       targets: [],
       side: "bottom",
       title: "Meet Iggy",
-      text: "Iggy sorts new files into your subject folders. Everything stays on this PC.",
+      text: "Iggy sorts new files from Downloads (default) into your subject folders. Everything stays on this PC.",
     },
     {
       id: "banner",

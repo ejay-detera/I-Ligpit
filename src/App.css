@@ -1494,10 +1494,25 @@ input[type="checkbox"]:disabled {
   flex: 1;
 }
 
+.review-file-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .review-file-name {
   font-size: 0.84rem;
   font-weight: 550;
   color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.review-file-reason {
+  font-size: 0.75rem;
+  color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
