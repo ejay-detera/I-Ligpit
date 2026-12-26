@@ -1,8 +1,10 @@
 use crate::config::{
     now_unix_ms, read_json_or_default, read_json_or_recover, write_json_atomic,
 };
+use crate::duplicates::{sha256_file_bounded, MAX_HASH_BYTES};
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -37,6 +39,8 @@ pub struct HistoryEntry {
     pub from_disk: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggested_folders: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned_to: Option<PathBuf>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -68,6 +72,46 @@ impl HistoryStore {
 
     pub fn push(&mut self, entry: HistoryEntry) {
         self.entries.insert(0, entry);
+    }
+
+    pub fn locate_undone(&mut self, search_dirs: &[PathBuf]) -> HashSet<String> {
+        let mut missing = HashSet::new();
+        for entry in &mut self.entries {
+            if !entry.undone || entry.reason.ends_with("moved to Recycle Bin") {
+                if entry.undone {
+                    missing.insert(entry.id.clone());
+                }
+                continue;
+            }
+            if entry.returned_to.as_ref().is_some_and(|path| path.is_file()) {
+                continue;
+            }
+            let names = [
+                entry.source_path.file_name().map(PathBuf::from),
+                Some(PathBuf::from(&entry.file_name)),
+            ];
+            let found = std::iter::once(entry.source_path.clone())
+                .chain(
+                    search_dirs
+                        .iter()
+                        .flat_map(|dir| names.iter().flatten().map(|name| dir.join(name))),
+                )
+                .find(|path| {
+                    path.is_file()
+                        && (entry.sha256.is_empty()
+                            || matches!(
+                                sha256_file_bounded(path, MAX_HASH_BYTES),
+                                Ok(Some(hash)) if hash == entry.sha256
+                            ))
+                });
+            match found {
+                Some(path) => entry.returned_to = Some(path),
+                None => {
+                    missing.insert(entry.id.clone());
+                }
+            }
+        }
+        missing
     }
 
     pub fn find_mut(&mut self, id: &str) -> AppResult<&mut HistoryEntry> {
@@ -113,6 +157,7 @@ mod tests {
             undone: false,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
         });
         assert_eq!(store.pending_review_count(), 1);
@@ -149,6 +194,7 @@ mod tests {
             undone: false,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
         };
         let id1 = store.next_id();
@@ -158,5 +204,43 @@ mod tests {
         store.remove_by_id(&id1);
         let id3 = store.next_id();
         assert!(store.entries.iter().all(|e| e.id != id3));
+    }
+
+    #[test]
+    fn locate_undone_finds_where_the_file_really_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let downloads = tmp.path().join("Downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        let real = downloads.join("notes.docx");
+        std::fs::write(&real, b"mine").unwrap();
+        let hash = crate::duplicates::sha256_file(&real).unwrap();
+        let entry = |id: &str, sha: &str, reason: &str| HistoryEntry {
+            id: id.into(),
+            timestamp_ms: 1,
+            file_name: "notes.docx".into(),
+            source_path: tmp.path().join("Not sure/notes.docx"),
+            destination_path: tmp.path().join("Math/notes.docx"),
+            sha256: sha.into(),
+            status: ActionStatus::Undone,
+            reason: reason.into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: true,
+            user_dropped: false,
+            from_disk: false,
+            returned_to: None,
+            suggested_folders: Vec::new(),
+        };
+        let mut store = HistoryStore::default();
+        store.push(entry("found", &hash, "moved manually"));
+        store.push(entry("other-content", "different", "moved manually"));
+        store.push(entry("recycled", &hash, "folder 'Math' moved to Recycle Bin"));
+
+        let missing = store.locate_undone(std::slice::from_ref(&downloads));
+
+        assert_eq!(store.find_mut("found").unwrap().returned_to, Some(real));
+        assert!(!missing.contains("found"));
+        assert!(missing.contains("other-content"));
+        assert!(missing.contains("recycled"));
     }
 }

@@ -114,6 +114,7 @@ export interface HistoryEntry {
   timestamp_ms: number;
   file_name: string;
   source_path: string;
+  returned_to?: string;
   destination_path: string;
   sha256: string;
   status: ActionStatus;
@@ -138,6 +139,7 @@ export interface AppSnapshot {
   default_download_dir?: string | null;
   startup_warning?: string | null;
   missing_watched_dirs?: string[];
+  lost_undone_ids?: string[];
 }
 
 export interface SubjectFolderInfo {
