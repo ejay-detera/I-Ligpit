@@ -1928,8 +1928,8 @@ mod tests {
     #[test]
     fn duplicates_never_delete_and_move_copy_to_duplicates_folder() {
         let (_tmp, downloads, cfg) = setup_env();
-        let first = downloads.join("lecture_notes.pdf");
-        let second = downloads.join("lecture_notes_copy.pdf");
+        let first = downloads.join("lecture_syllabus_notes.pdf");
+        let second = downloads.join("lecture_syllabus_notes_copy.pdf");
         fs::write(&first, b"identical bytes").unwrap();
         fs::write(&second, b"identical bytes").unwrap();
 
@@ -1956,10 +1956,10 @@ mod tests {
         let (_tmp, downloads, cfg) = setup_env();
         let school = cfg.destination_root.join("School");
         fs::create_dir_all(&school).unwrap();
-        let existing = school.join("quiz.pdf");
+        let existing = school.join("quiz_reviewer.pdf");
         fs::write(&existing, b"existing content").unwrap();
 
-        let incoming = downloads.join("quiz.pdf");
+        let incoming = downloads.join("quiz_reviewer.pdf");
         fs::write(&incoming, b"new quiz content").unwrap();
 
         let mut index = HashIndex::default();
@@ -1969,7 +1969,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             entry.destination_path.file_name().unwrap().to_string_lossy(),
-            "quiz (1).pdf"
+            "quiz_reviewer (1).pdf"
         );
         assert_eq!(fs::read(&existing).unwrap(), b"existing content");
 
@@ -2561,7 +2561,7 @@ mod tests {
     #[test]
     fn oversized_precomputed_none_hash_sorts_without_duplicate_crash() {
         let (_tmp, downloads, cfg) = setup_env();
-        let big = downloads.join("lecture_recording.mp4");
+        let big = downloads.join("lecture_syllabus_recording.mp4");
         fs::write(&big, b"placeholder").unwrap();
 
         let mut index = HashIndex::default();

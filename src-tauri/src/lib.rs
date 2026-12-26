@@ -2480,25 +2480,31 @@ fn cancel_scan(state: State<'_, ManagedState>) -> AppResult<()> {
     Ok(())
 }
 
-fn default_paths(app: &AppHandle) -> (Vec<PathBuf>, PathBuf, PathBuf) {
-    let mut watched = Vec::new();
-    if let Ok(dl) = app.path().download_dir() {
-        watched.push(dl);
-    }
+fn discover_screenshots_dirs(app: &AppHandle) -> Vec<PathBuf> {
+    let mut found = Vec::new();
     if let Ok(pic) = app.path().picture_dir() {
         let shots = pic.join("Screenshots");
         if shots.is_dir() {
-            watched.push(shots);
+            found.push(shots);
         }
     }
     for env_key in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
         if let Some(od) = std::env::var_os(env_key) {
             let shots = PathBuf::from(od).join("Pictures").join("Screenshots");
             if shots.is_dir() {
-                watched.push(shots);
+                found.push(shots);
             }
         }
     }
+    dedup_paths(found)
+}
+
+fn default_paths(app: &AppHandle) -> (Vec<PathBuf>, PathBuf, PathBuf) {
+    let mut watched = Vec::new();
+    if let Ok(dl) = app.path().download_dir() {
+        watched.push(dl);
+    }
+    watched.extend(discover_screenshots_dirs(app));
     let watched = dedup_paths(watched);
     let docs = app.path().document_dir().unwrap_or_else(|_| PathBuf::from("."));
     let dest = docs.join("I-Ligpit Library");
@@ -3265,6 +3271,51 @@ fn create_companion_windows(app: &AppHandle) -> tauri::Result<()> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+fn launched_from_autostart(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--autostart")
+}
+
+fn any_dir_returned(missing: &[PathBuf]) -> bool {
+    missing.iter().any(|dir| dir.is_dir())
+}
+
+fn spawn_watched_dir_monitor(app: AppHandle) {
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_secs(5));
+        let shots_now = discover_screenshots_dirs(&app);
+        let out = {
+            let managed = app.state::<ManagedState>();
+            let Ok(mut guard) = managed.0.lock() else {
+                continue;
+            };
+            let mut changed = false;
+            if guard.config.auto_watch_screenshots && !shots_now.is_empty() {
+                for shot_dir in shots_now {
+                    if guard.config.add_watched_dir(&shot_dir).is_ok() {
+                        changed = true;
+                    }
+                }
+                guard.config.auto_watch_screenshots = false;
+                if changed && let Err(err) = guard.persist_config() {
+                    let _ = app.emit("iligpit://error", err);
+                }
+            }
+            let returned = any_dir_returned(&guard.missing_watched_dirs);
+            if changed || returned {
+                if let Some(err) = guard.reload_watcher() {
+                    let _ = app.emit("iligpit://error", err);
+                }
+                guard.snapshot(&app).ok().map(|s| (s, guard.mascot_ui_state()))
+            } else {
+                None
+            }
+        };
+        if let Some((snap, mui)) = out {
+            broadcast_state(&app, &snap, &mui);
+        }
+    });
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -3274,7 +3325,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
-            Some(vec![]),
+            Some(vec!["--autostart"]),
         ))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -3387,9 +3438,14 @@ pub fn run() {
             let hash_index_path = data_dir.join("hashes.json");
             let history_path = data_dir.join("history.json");
 
+            let config_existed = config_path.exists();
             let mut startup_warnings: Vec<String> = Vec::new();
             let (mut config, config_warn) = read_json_or_recover(&config_path, || {
-                AppConfig::with_defaults(default_watched, default_dest)
+                let mut cfg = AppConfig::with_defaults(default_watched, default_dest);
+                if discover_screenshots_dirs(&handle).is_empty() {
+                    cfg.auto_watch_screenshots = true;
+                }
+                cfg
             })?;
             if let Some(w) = config_warn {
                 startup_warnings.push(w);
@@ -3408,13 +3464,15 @@ pub fn run() {
             } else {
                 Some(startup_warnings.join(" "))
             };
-            let show_main_on_boot = !config.first_run_completed
+            let args: Vec<String> = std::env::args().collect();
+            let show_main_on_boot = !launched_from_autostart(&args)
+                || !config.first_run_completed
                 || !config.tutorial_completed
                 || startup_warning.is_some();
             if !config.first_run_completed {
                 config.first_run_completed = true;
                 write_json_atomic(&config_path, &config)?;
-            } else if migrated || !config_path.exists() {
+            } else if migrated || !config_existed {
                 write_json_atomic(&config_path, &config)?;
             }
 
@@ -3495,6 +3553,7 @@ pub fn run() {
             }
 
             spawn_file_processor(handle.clone(), rx);
+            spawn_watched_dir_monitor(handle.clone());
             spawn_mascot_supervisor(handle);
             Ok(())
         })
@@ -3940,5 +3999,23 @@ mod tests {
             Some("samehash"),
             Some(1500),
         ));
+    }
+
+    #[test]
+    fn launched_from_autostart_only_matches_flag() {
+        assert!(!launched_from_autostart(&["i-ligpit.exe".to_string()]));
+        assert!(launched_from_autostart(&[
+            "i-ligpit.exe".to_string(),
+            "--autostart".to_string(),
+        ]));
+    }
+
+    #[test]
+    fn any_dir_returned_detects_recreated_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("Gone");
+        assert!(!any_dir_returned(std::slice::from_ref(&gone)));
+        std::fs::create_dir_all(&gone).unwrap();
+        assert!(any_dir_returned(std::slice::from_ref(&gone)));
     }
 }

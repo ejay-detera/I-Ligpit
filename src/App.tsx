@@ -322,6 +322,7 @@ export default function App() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        if (viewRef.current !== "activity") return;
         if (document.querySelector("dialog[open]")) return;
         const tag = (document.activeElement?.tagName ?? "").toLowerCase();
         if (tag === "input" || tag === "textarea" || tag === "select") return;
@@ -347,10 +348,17 @@ export default function App() {
         runUndo();
       }
     };
+    const onFocus = () => {
+      void invoke<AppSnapshot>("get_state")
+        .then((snap) => applySnapshot(snap))
+        .catch((err) => pushError(err));
+    };
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("focus", onFocus);
 
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("focus", onFocus);
       for (const p of unlisteners) {
         void p.then((unlisten) => unlisten());
       }

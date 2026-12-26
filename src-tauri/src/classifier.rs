@@ -295,6 +295,23 @@ fn is_compact_course_code(tok: &str) -> bool {
     is_course_code_pair(&tok[..alpha_end], &tok[alpha_end..])
 }
 
+fn has_course_code(stem: &str) -> bool {
+    let lower = stem.to_lowercase();
+    let raw_tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    for i in 0..raw_tokens.len() {
+        if is_compact_course_code(raw_tokens[i]) {
+            return true;
+        }
+        if i + 1 < raw_tokens.len() && is_course_code_pair(raw_tokens[i], raw_tokens[i + 1]) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn suggest_keyword_from_filename(file_name: &str) -> Option<String> {
     let stem = Path::new(file_name)
         .file_stem()
@@ -539,6 +556,9 @@ pub fn classify_file_with_folders(
         if distinct_hits == 0 {
             continue;
         }
+        if rule.id == "preset-school" && distinct_hits < 2 && !has_course_code(&file_stem) {
+            continue;
+        }
 
         let tier = rule_tier(rule, true);
         let reason = match (&fn_keyword, content_distinct) {
@@ -643,6 +663,26 @@ mod tests {
     }
 
     #[test]
+    fn school_preset_requires_two_hits_or_course_code() {
+        let rules = starter_presets();
+        let medical = classify_file(Path::new("blood_exam_results.pdf"), &rules, None);
+        assert!(matches!(medical, ClassifyOutcome::NotSure { .. }));
+
+        let single_content = classify_file(Path::new("scan_01.pdf"), &rules, Some("annual lab report"));
+        assert!(matches!(single_content, ClassifyOutcome::NotSure { .. }));
+
+        let two_content = classify_file(
+            Path::new("document(3).pdf"),
+            &rules,
+            Some("Midterm syllabus review notes"),
+        );
+        assert!(matches!(two_content, ClassifyOutcome::Matched { folder, .. } if folder == "School"));
+
+        let course_plus_kw = classify_file(Path::new("IT-301_Lecture_04.pdf"), &rules, None);
+        assert!(matches!(course_plus_kw, ClassifyOutcome::Matched { folder, .. } if folder == "School"));
+    }
+
+    #[test]
     fn content_match_does_not_echo_sensitive_text_in_reason() {
         let rules = starter_presets();
         let secret_ocr = "password=super-secret-value midterm exam schedule";
@@ -702,7 +742,7 @@ mod tests {
         assert!(!blank.matched);
         assert!(blank.folder.is_none());
 
-        let hit = preview_rule_match("midterm_review.pdf", &rules);
+        let hit = preview_rule_match("midterm_exam_review.pdf", &rules);
         assert!(hit.matched);
         assert_eq!(hit.folder.as_deref(), Some("School"));
         assert_eq!(hit.rule_name.as_deref(), Some("School"));
@@ -725,10 +765,10 @@ mod tests {
         );
         assert!(matches!(false_lab, ClassifyOutcome::NotSure { .. }));
 
-        let real_lab = classify_file(Path::new("lab3_notes.pdf"), &rules, None);
+        let real_lab = classify_file(Path::new("lab3_assignment_notes.pdf"), &rules, None);
         assert!(matches!(real_lab, ClassifyOutcome::Matched { folder, .. } if folder == "School"));
 
-        let camel = classify_file(Path::new("MidtermNotes.pdf"), &rules, None);
+        let camel = classify_file(Path::new("MidtermQuizNotes.pdf"), &rules, None);
         assert!(matches!(camel, ClassifyOutcome::Matched { folder, .. } if folder == "School"));
     }
 

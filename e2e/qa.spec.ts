@@ -126,10 +126,10 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
     fs.writeFileSync(path.join(QA_WATCHED, "corrupt.pdf"), "NOT A REAL PDF %%%");
     fs.writeFileSync(path.join(QA_WATCHED, "corrupt.png"), "NOT A REAL PNG $$$");
     fs.writeFileSync(path.join(QA_WATCHED, "empty_zero.pdf"), "");
-    fs.writeFileSync(path.join(QA_WATCHED, longBase), makeMinimalPdf("Long file lecture"));
+    fs.writeFileSync(path.join(QA_WATCHED, longBase), makeMinimalPdf("Long file lecture syllabus"));
     fs.writeFileSync(path.join(QA_WATCHED, "dup_lecture_A.pdf"), dupContent);
     fs.writeFileSync(path.join(QA_WATCHED, "dup_lecture_B.pdf"), dupContent);
-    fs.writeFileSync(path.join(QA_WATCHED, "report.pdf"), makeMinimalPdf("Report lecture v1"));
+    fs.writeFileSync(path.join(QA_WATCHED, "report.pdf"), makeMinimalPdf("Report lecture syllabus v1"));
 
     // Incomplete downloads must be ignored
     for (const ext of ["crdownload", "part", "tmp", "filepart", "fdmdownload"]) {
@@ -138,7 +138,7 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
 
     // Locked file held exclusively during dry-run scan
     const lockedPath = path.join(QA_WATCHED, "locked_lecture.pdf");
-    fs.writeFileSync(lockedPath, makeMinimalPdf("Locked lecture pdf"));
+    fs.writeFileSync(lockedPath, makeMinimalPdf("Locked lecture syllabus pdf"));
     const lockProc = holdExclusiveLock(lockedPath);
     await waitForLockReady(lockProc);
 
@@ -209,7 +209,7 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       lockProc.kill();
 
       // 3. Collision naming (report.pdf already moved to School/report.pdf)
-      fs.writeFileSync(path.join(QA_WATCHED, "report.pdf"), makeMinimalPdf("Report lecture v2 different bytes"));
+      fs.writeFileSync(path.join(QA_WATCHED, "report.pdf"), makeMinimalPdf("Report lecture syllabus v2 different bytes"));
       await page.getByRole("button", { name: "Scan now" }).click();
       await expect(page.getByRole("heading", { name: /Scan finished/i })).toBeVisible({ timeout: 25_000 });
       await page.keyboard.press("Escape");
@@ -560,7 +560,7 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       }
       // 10 rapid one-file scans must never stick on "Scanning..."
       for (let i = 1; i <= 10; i++) {
-        fs.writeFileSync(path.join(QA_WATCHED, `fast_one_${i}.pdf`), makeMinimalPdf(`Fast lecture ${i}`));
+        fs.writeFileSync(path.join(QA_WATCHED, `fast_one_${i}.pdf`), makeMinimalPdf(`Fast lecture syllabus ${i}`));
         await page.getByRole("button", { name: "Scan now" }).click();
         await expect(page.locator("#scan-modal-title")).toContainText(/Scan finished/i, { timeout: 10_000 });
         await page.keyboard.press("Escape");
@@ -597,7 +597,7 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       expect.soft(movedCopyToDup, "Stale hash copy must NOT go to _Duplicates").toBe(false);
 
       // Live watcher auto-sort without clicking Scan now
-      fs.writeFileSync(path.join(QA_WATCHED, "live_watch_homework.pdf"), makeMinimalPdf("Homework live watcher test"));
+      fs.writeFileSync(path.join(QA_WATCHED, "live_watch_homework.pdf"), makeMinimalPdf("Homework assignment live watcher test"));
       await expect.poll(() => fs.existsSync(path.join(QA_LIBRARY, "School", "live_watch_homework.pdf")), { timeout: 15_000 }).toBe(true);
       console.log("[QA CHECK] Live watcher auto-sorted live_watch_homework.pdf to School/");
 
@@ -635,8 +635,8 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
 
     const exclLocked = path.join(QA_WATCHED, "lecture_exclusive_lock.pdf");
     const readLocked = path.join(QA_WATCHED, "lecture_shared_read_lock.pdf");
-    fs.writeFileSync(exclLocked, makeMinimalPdf("Lecture exclusive lock content"));
-    fs.writeFileSync(readLocked, makeMinimalPdf("Lecture shared read lock content"));
+    fs.writeFileSync(exclLocked, makeMinimalPdf("Lecture syllabus exclusive lock content"));
+    fs.writeFileSync(readLocked, makeMinimalPdf("Lecture syllabus shared read lock content"));
     const exclProc = holdExclusiveLock(exclLocked);
     const readProc = holdSharedReadLock(readLocked);
     await waitForLockReady(exclProc);
@@ -671,8 +671,8 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       expect.soft(fs.existsSync(path.join(QA_LIBRARY, "School", "lecture_exclusive_lock.pdf")), "Exclusive file sorts after close").toBe(true);
       expect.soft(fs.existsSync(path.join(QA_LIBRARY, "School", "lecture_shared_read_lock.pdf")), "Shared-read file sorts after close").toBe(true);
 
-      const v1 = makeMinimalPdf("Lecture version ONE unique bytes");
-      const v2 = makeMinimalPdf("Lecture version TWO different bytes");
+      const v1 = makeMinimalPdf("Lecture homework version ONE unique bytes");
+      const v2 = makeMinimalPdf("Lecture homework version TWO different bytes");
       fs.writeFileSync(path.join(QA_WATCHED, "same_name.pdf"), v1);
       await page.getByRole("button", { name: "Scan now" }).click();
       await expect(page.locator("#scan-modal-title")).toContainText(/Scan finished/i, { timeout: 25_000 });
@@ -714,7 +714,7 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       for (let i = 1; i <= 40; i++) {
         const name = `race_lecture_${String(i).padStart(2, "0")}.pdf`;
         raceFiles.push(name);
-        fs.writeFileSync(path.join(QA_WATCHED, name), makeMinimalPdf(`Race lecture payload ${i}`));
+        fs.writeFileSync(path.join(QA_WATCHED, name), makeMinimalPdf(`Race lecture syllabus payload ${i}`));
       }
       await page.getByRole("button", { name: "Scan now" }).click();
       let deletedCount = 0;
@@ -757,7 +757,7 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       const expectedPayloads = new Map<string, string>();
       for (let i = 1; i <= totalCrashFiles; i++) {
         const name = `crash_lecture_${String(i).padStart(3, "0")}.pdf`;
-        const body = makeMinimalPdf(`Crash resilience payload ${i}`).toString("ascii");
+        const body = makeMinimalPdf(`Crash lecture syllabus payload ${i}`).toString("ascii");
         expectedPayloads.set(name, body);
         fs.writeFileSync(path.join(QA_WATCHED, name), body);
       }
