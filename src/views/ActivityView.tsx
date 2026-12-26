@@ -12,6 +12,7 @@ import {
 import { pickFolders } from "./activityData";
 import { ActivityHero } from "./ActivityHero";
 import {
+  baseName,
   CreateFolderModalState,
   extractFolderLabel,
   formatFolderSuggestionName,
@@ -19,7 +20,7 @@ import {
   PaginationBar,
   pickTopKeyword,
   RuleDraft,
-  suggestKeywordClient,
+  suggestTopicOrCourseKeyword,
 } from "./viewUtils";
 
 type ActivityFilter = "all" | "needs_review" | "sorted";
@@ -453,7 +454,15 @@ export function ActivityView({
                 const badge = getFileBadge(entry.file_name);
                 const isReview = entry.status === "needs_review" && !entry.undone;
                 const isSelected = Boolean(selectedActivityIds[entry.id]);
-                const suggested = isReview ? suggestKeywordClient(entry.file_name) : null;
+                const suggested = isReview ? suggestTopicOrCourseKeyword(entry.file_name) : null;
+                const displayName =
+                  entry.status !== "dry_run" && entry.destination_path
+                    ? baseName(entry.destination_path) || entry.file_name
+                    : entry.file_name;
+                const displayTitle =
+                  displayName !== entry.file_name
+                    ? `${displayName} (from ${entry.file_name})`
+                    : entry.file_name;
                 const folderLabel = extractFolderLabel(entry.destination_path, destRoot);
                 const canUndo = !entry.undone && !entry.from_disk && entry.status !== "dry_run";
                 const isNewMoved = newlyMovedIds.has(entry.id);
@@ -470,8 +479,8 @@ export function ActivityView({
                           disabled={!isReview}
                           aria-label={
                             isReview
-                              ? `Select ${entry.file_name} for bulk action`
-                              : `${entry.file_name} already processed`
+                              ? `Select ${displayName} for bulk action`
+                              : `${displayName} already processed`
                           }
                           onChange={(e) =>
                             setSelectedActivityIds((prev) => ({
@@ -481,8 +490,8 @@ export function ActivityView({
                           }
                         />
                         <span className={`file-badge ${badge.cls}`}>{badge.label}</span>
-                        <span className="activity-name" title={entry.file_name}>
-                          {entry.file_name}
+                        <span className="activity-name" title={displayTitle}>
+                          {displayName}
                         </span>
                       </div>
 

@@ -787,7 +787,7 @@ input[type="checkbox"]:disabled {
 
 .hero-copy {
   position: relative;
-  max-width: 60%;
+  max-width: calc(100% - 140px);
 }
 
 .hero-title {
@@ -837,7 +837,7 @@ input[type="checkbox"]:disabled {
 
 .hero-select {
   appearance: auto;
-  max-width: 240px;
+  max-width: 170px;
 }
 
 .hero-select option {
@@ -1614,7 +1614,7 @@ input[type="checkbox"]:disabled {
   font-family: var(--font-mono);
   font-size: 0.78125rem;
   color: var(--text-secondary);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .status-label {

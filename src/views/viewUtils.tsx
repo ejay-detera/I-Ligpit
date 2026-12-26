@@ -142,7 +142,7 @@ function filenameTokens(fileName: string): string[] {
   return stem.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 }
 
-export function suggestKeywordClient(fileName: string): string | null {
+export function suggestTopicOrCourseKeyword(fileName: string): string | null {
   const rawTokens = filenameTokens(fileName);
   for (let i = 0; i < rawTokens.length; i++) {
     const tok = rawTokens[i];
@@ -153,9 +153,13 @@ export function suggestKeywordClient(fileName: string): string | null {
       return `${tok}-${rawTokens[i + 1]}`;
     }
   }
-  const topic = rawTokens.find((t) => TOPIC_KEYWORDS.has(t));
-  if (topic) return topic;
+  return rawTokens.find((t) => TOPIC_KEYWORDS.has(t)) ?? null;
+}
 
+export function suggestKeywordClient(fileName: string): string | null {
+  const strong = suggestTopicOrCourseKeyword(fileName);
+  if (strong) return strong;
+  const rawTokens = filenameTokens(fileName);
   return (
     rawTokens.find(
       (t) => t.length >= 3 && !/^\d+$/.test(t) && !isKeywordStopword(t),
@@ -277,6 +281,21 @@ export function baseName(fullPath: string): string {
   const norm = fullPath.replace(/\//g, "\\");
   const slash = norm.lastIndexOf("\\");
   return slash >= 0 ? norm.slice(slash + 1) : norm;
+}
+
+export function renderPathWithBreaks(fullPath: string): React.ReactNode {
+  const parts = fullPath.split("\\");
+  return parts.map((part, idx) => (
+    <span key={`${idx}-${part}`}>
+      {part}
+      {idx < parts.length - 1 && (
+        <>
+          {"\\"}
+          <wbr />
+        </>
+      )}
+    </span>
+  ));
 }
 
 export function sameWinPath(a: string | null | undefined, b: string | null | undefined): boolean {

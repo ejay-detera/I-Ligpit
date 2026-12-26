@@ -5,6 +5,7 @@ import {
   isValidFolderSuggestion,
   resolveLearnKeyword,
   suggestKeywordClient,
+  suggestTopicOrCourseKeyword,
 } from "./viewUtils";
 
 function makeEntry(fileName: string): HistoryEntry {
@@ -39,6 +40,14 @@ describe("suggestKeywordClient", () => {
     expect(suggestKeywordClient("Gemini_Generated_Gif_4eu6764eu6764eu6.gif")).not.toBe(
       "4eu6764eu6764eu6",
     );
+  });
+  it("limits Activity badge suggestions to course codes and known topics", () => {
+    expect(suggestTopicOrCourseKeyword("empty_zero.pdf")).toBeNull();
+    expect(suggestTopicOrCourseKeyword("corrupt.pdf")).toBeNull();
+    expect(suggestTopicOrCourseKeyword("corrupt.png")).toBeNull();
+    expect(suggestTopicOrCourseKeyword("Gemini_Generated_Gif_4eu6764eu6764eu6.gif")).toBeNull();
+    expect(suggestTopicOrCourseKeyword("E-jay-Detera-Resume.pdf")).toBe("resume");
+    expect(suggestTopicOrCourseKeyword("CS 204 Lab.pdf")).toBe("cs-204");
   });
 });
 
