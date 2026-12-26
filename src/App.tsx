@@ -394,12 +394,11 @@ export default function App() {
     setLastScanTarget(chosenTarget);
     setScanModalHidden(false);
     try {
-      const progress = await invoke<ScanProgress>("scan_now", {
+      await invoke<ScanProgress>("scan_now", {
         autoContinue: scanUntilDone,
         continuePass,
         targetDir: chosenTarget,
       });
-      setScanProgress(progress);
     } catch (err) {
       pushError(err, () => void handleScanNow(continuePass, overrideTarget));
     }
@@ -409,11 +408,10 @@ export default function App() {
     setPostRuleRescanPrompt(false);
     setScanModalHidden(false);
     try {
-      const progress = await invoke<ScanProgress>("rescan_not_sure", {
+      await invoke<ScanProgress>("rescan_not_sure", {
         autoContinue: scanUntilDone,
         continuePass,
       });
-      setScanProgress(progress);
     } catch (err) {
       pushError(err, () => void handleRescanNotSure(continuePass));
     }
