@@ -236,22 +236,27 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       await shot(page, "09-bug-undo-double-badge");
       await page.locator("#activity-search").fill("");
 
-      // 4. Undo conflict: put a blocker at original path before clicking Undo
+      // 4. Undo conflict: pause watching so the dummy blocker stays put while Undo runs
+      await page.locator(".rail").getByRole("button", { name: "Pause sorting" }).click();
+      await expect(page.locator(".hero-title")).toHaveText("Sorting is paused");
+      await dismissToasts(page);
       const conflictOriginal = path.join(QA_WATCHED, "IT-301_Lecture1.pdf");
       fs.writeFileSync(conflictOriginal, "BLOCKER CONTENT DO NOT OVERWRITE");
       await page.locator("#activity-search").fill("IT-301_Lecture1.pdf");
       const conflictRow = page.locator(".activity-row", { hasText: "IT-301_Lecture1.pdf" }).first();
       await conflictRow.getByRole("button", { name: "Undo" }).click();
-      await expect(page.locator(".toast-error").first()).toBeVisible();
-      try {
-        expect.soft(fs.readFileSync(conflictOriginal, "utf8"), "Undo conflict must not overwrite blocker").toBe("BLOCKER CONTENT DO NOT OVERWRITE");
-      } catch (err) {
-        console.log(`[QA CHECK] Undo conflict blocker read failed (watcher grabbed it?): ${String(err)}`);
-        expect.soft(false, `Undo conflict blocker grabbed/locked by live watcher: ${String(err)}`).toBe(true);
-      }
+      await expect(
+        page.locator(".toast-error", { hasText: /Cannot restore/i }).first(),
+      ).toBeVisible();
+      expect(fs.readFileSync(conflictOriginal, "utf8"), "Undo conflict must not overwrite blocker").toBe(
+        "BLOCKER CONTENT DO NOT OVERWRITE",
+      );
       await shot(page, "10-undo-conflict-error");
+      fs.rmSync(conflictOriginal);
       await page.locator("#activity-search").fill("");
       await dismissToasts(page);
+      await page.locator(".hero").getByRole("button", { name: "Resume sorting" }).click();
+      await expect(page.locator(".hero-title")).toContainText("Iggy is watching");
 
       // 5. Activity filter Not sure, floating bulk bar, keyword suggestion, Create-folder modal validation & Ctrl+Z guard
       await page.getByRole("button", { name: "Not sure", exact: true }).click();

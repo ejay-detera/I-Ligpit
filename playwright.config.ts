@@ -1,10 +1,12 @@
 import { defineConfig } from "@playwright/test";
 
+const slowMo = Number(process.env.PW_SLOW_MO ?? 0);
+
 export default defineConfig({
   testDir: "./e2e",
-  timeout: 60_000,
+  timeout: slowMo > 0 ? Math.max(120_000, 60_000 + slowMo * 300) : 60_000,
   expect: {
-    timeout: 15_000,
+    timeout: slowMo > 0 ? 25_000 : 15_000,
   },
   fullyParallel: false,
   workers: 1,
