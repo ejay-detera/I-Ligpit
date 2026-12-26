@@ -723,6 +723,7 @@ where
         undone: false,
         user_dropped,
         from_disk: false,
+        returned_to: None,
         suggested_folders,
     };
     history.push(entry.clone());
@@ -786,6 +787,7 @@ pub fn undo_entry(
     let slot = history.find_mut(entry_id)?;
     slot.undone = true;
     slot.status = ActionStatus::Undone;
+    slot.returned_to = Some(slot.source_path.clone());
     Ok(slot.clone())
 }
 
@@ -911,6 +913,7 @@ pub fn assign_disk_not_sure_file(
         undone: false,
         user_dropped: false,
         from_disk: false,
+        returned_to: None,
         suggested_folders: Vec::new(),
     };
     history.push(entry.clone());
@@ -1011,6 +1014,7 @@ pub fn assign_duplicate_file(
         undone: false,
         user_dropped: false,
         from_disk: false,
+        returned_to: None,
         suggested_folders: Vec::new(),
     };
     history.push(entry.clone());
@@ -1415,7 +1419,14 @@ fn move_files_back(
         moved += 1;
         let src_key = normalized_path_key(&src_canon);
         for entry in history.entries.iter_mut() {
-            if entry.undone || entry.status == ActionStatus::DryRun {
+            if entry.status == ActionStatus::DryRun {
+                continue;
+            }
+            if entry.undone {
+                let last_seen = entry.returned_to.as_ref().unwrap_or(&entry.source_path);
+                if normalized_path_key(last_seen) == src_key {
+                    entry.returned_to = Some(target.clone());
+                }
                 continue;
             }
             let entry_dest = clean_path(
@@ -1428,6 +1439,7 @@ fn move_files_back(
                 }
                 entry.undone = true;
                 entry.status = ActionStatus::Undone;
+                entry.returned_to = Some(target.clone());
                 entry.reason = if restored_to_original {
                     "restored to original folder".to_string()
                 } else {
@@ -1807,6 +1819,7 @@ where
             undone: false,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
         };
         history.push(entry.clone());
@@ -1856,6 +1869,7 @@ where
         undone: false,
         user_dropped: false,
         from_disk: false,
+        returned_to: None,
         suggested_folders: Vec::new(),
     };
     history.push(entry.clone());
@@ -2276,6 +2290,7 @@ mod tests {
             undone: false,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
         };
         index.record(syllabus_hash.clone(), math.join("syllabus.pdf"));
@@ -2364,6 +2379,25 @@ mod tests {
         assert!(rev.errors.is_empty());
         assert!(shot.exists());
         assert!(downloads.join("IT-301_notes.pdf").exists());
+        let returned = history.find_mut(&e2.id).unwrap().returned_to.clone().unwrap();
+        assert!(returned.ends_with("IT-301_notes.pdf") && returned.is_file());
+    }
+
+    #[test]
+    fn reverse_all_updates_where_an_already_undone_file_went() {
+        let (_tmp, downloads, cfg) = setup_env();
+        cfg.ensure_system_dirs().unwrap();
+        fs::write(cfg.not_sure_dir().join("appendix.docx"), b"doc").unwrap();
+        let mut index = HashIndex::default();
+        let mut history = HistoryStore::default();
+        let moved = assign_disk_not_sure_file("appendix.docx", "Appendix", &cfg, &mut index, &mut history).unwrap();
+        undo_entry(&moved.id, &cfg, &mut index, &mut history).unwrap();
+
+        reverse_all_moves_to_downloads(&downloads, &cfg, &mut index, &mut history).unwrap();
+
+        let returned = history.find_mut(&moved.id).unwrap().returned_to.clone().unwrap();
+        assert!(returned.ends_with("appendix.docx") && returned.is_file());
+        assert!(!returned.to_string_lossy().contains("Not sure"));
     }
 
     #[test]
@@ -2494,6 +2528,7 @@ mod tests {
             undone: false,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
         });
 

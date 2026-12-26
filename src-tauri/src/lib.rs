@@ -151,6 +151,7 @@ fn reconcile_disk_entries(
                 undone: false,
                 user_dropped: false,
                 from_disk: true,
+                returned_to: None,
                 suggested_folders: Vec::new(),
             });
         }
@@ -173,6 +174,7 @@ fn reconcile_disk_entries(
                 undone: false,
                 user_dropped: false,
                 from_disk: true,
+                returned_to: None,
                 suggested_folders: Vec::new(),
             });
         }
@@ -199,6 +201,7 @@ pub struct AppSnapshot {
     pub default_download_dir: Option<String>,
     pub startup_warning: Option<String>,
     pub missing_watched_dirs: Vec<String>,
+    pub lost_undone_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -331,6 +334,10 @@ impl CoreState {
         let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
         let not_sure_files = list_files_in_dir(&self.config.not_sure_dir());
         let dup_files = list_files_in_dir(&self.config.duplicates_dir());
+        let mut search_dirs: Vec<PathBuf> = app.path().download_dir().ok().into_iter().collect();
+        search_dirs.extend(self.config.watched_dirs.iter().cloned());
+        search_dirs.push(self.config.not_sure_dir());
+        let lost_undone_ids = self.history.locate_undone(&search_dirs).into_iter().collect();
         let (reconciled, pending_review_count) =
             reconcile_disk_entries(&self.history.entries, &not_sure_files, &dup_files);
         self.cached_pending_review = pending_review_count;
@@ -364,6 +371,7 @@ impl CoreState {
             default_download_dir,
             startup_warning: self.startup_warning.clone(),
             missing_watched_dirs,
+            lost_undone_ids,
         })
     }
 
@@ -3700,6 +3708,7 @@ mod tests {
             undone: false,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
         };
         let disk_ns = vec![
@@ -3885,6 +3894,7 @@ mod tests {
             undone: false,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
         };
         let older_tracked = HistoryEntry {
@@ -3901,6 +3911,7 @@ mod tests {
             undone: false,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
         };
         let disk_ns = vec![
@@ -3989,6 +4000,7 @@ mod tests {
             undone: true,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
         });
         store.push(HistoryEntry {
@@ -4005,6 +4017,7 @@ mod tests {
             undone: true,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
         });
 
@@ -4063,6 +4076,7 @@ mod tests {
             undone: true,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
         });
         assert!(!should_skip_undone_for_watcher(

@@ -206,7 +206,7 @@ export function ActivityView({
           : entry.file_name;
       const returnedFolder =
         entry.undone || entry.status === "undone"
-          ? undoneDestinationInfo(entry.source_path, watchedDirsList).folderName
+          ? undoneDestinationInfo(entry.returned_to ?? entry.source_path, watchedDirsList).folderName
           : null;
       return fuzzyMatches(activitySearch, [
         entry.file_name,
@@ -538,10 +538,21 @@ export function ActivityView({
                           </span>
                         )}
                         {(entry.undone || entry.status === "undone") && (() => {
-                          const info = undoneDestinationInfo(entry.source_path, watchedDirsList);
+                          const info = snapshot?.lost_undone_ids?.includes(entry.id)
+                            ? {
+                                label: "Moved or deleted",
+                                tooltip: "Iggy put this file back, but it is not there anymore.",
+                              }
+                            : (() => {
+                                const found = undoneDestinationInfo(
+                                  entry.returned_to ?? entry.source_path,
+                                  watchedDirsList,
+                                );
+                                return { label: `Back in ${found.folderName}`, tooltip: found.tooltip };
+                              })();
                           return (
                             <span className="activity-dest is-undone">
-                              <span>Back in {info.folderName}</span>
+                              <span>{info.label}</span>
                               <span
                                 className="info-tip-wrap"
                                 tabIndex={0}
@@ -558,7 +569,8 @@ export function ActivityView({
                         })()}
                         <span className="activity-time">{formatTime(entry.timestamp_ms)}</span>
                         <div className="activity-actions">
-                          {entry.status !== "dry_run" && (
+                          {entry.status !== "dry_run" &&
+                            !snapshot?.lost_undone_ids?.includes(entry.id) && (
                             <button
                               type="button"
                               className="btn btn-quiet btn-sm"
@@ -566,7 +578,9 @@ export function ActivityView({
                               aria-label={`Show ${entry.file_name} in Explorer`}
                               onClick={() =>
                                 void onReveal(
-                                  entry.undone ? entry.source_path : entry.destination_path,
+                                  entry.undone
+                                    ? (entry.returned_to ?? entry.source_path)
+                                    : entry.destination_path,
                                 )
                               }
                             >
