@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  addNeedsReviewToast,
   addToast,
   dismissToast,
   errorHint,
   isRetryable,
+  NEEDS_REVIEW_TOAST_ID,
   toastLifetimeMs,
 } from "./toasts";
 
@@ -45,5 +47,20 @@ describe("toasts", () => {
     expect(errorHint("file_not_found")).toBe("It may have been moved or deleted.");
     expect(errorHint("io")).toBe("Check folder permissions, then retry.");
     expect(errorHint("path_escape")).toBeNull();
+  });
+
+  it("merges multiple Not sure notices into a single counted toast", () => {
+    const onReview = () => {};
+    let list = addToast([], { id: "err-1", kind: "error", text: "Locked" });
+    list = addNeedsReviewToast(list, onReview);
+    expect(list).toHaveLength(2);
+    expect(list[0].id).toBe(NEEDS_REVIEW_TOAST_ID);
+    expect(list[0].text).toBe("Moved 1 file to Not sure.");
+
+    list = addNeedsReviewToast(list, onReview);
+    list = addNeedsReviewToast(list, onReview);
+    expect(list).toHaveLength(2);
+    expect(list[0].text).toBe("Moved 3 files to Not sure.");
+    expect(list[1].id).toBe("err-1");
   });
 });

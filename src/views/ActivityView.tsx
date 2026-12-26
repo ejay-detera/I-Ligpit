@@ -144,6 +144,13 @@ export function ActivityView({
     [history, subjectFolders, destRoot],
   );
   const featuredFoldersKey = featuredFolders.join("\0");
+  const historyFoldersKey = useMemo(
+    () =>
+      history
+        .map((e) => `${e.id}:${e.status}:${e.undone ? 1 : 0}:${e.destination_path}`)
+        .join("\n"),
+    [history],
+  );
 
   useEffect(() => {
     if (featuredFolders.length === 0) {
@@ -180,7 +187,7 @@ export function ActivityView({
     return () => {
       active = false;
     };
-  }, [featuredFoldersKey, history.length]);
+  }, [featuredFoldersKey, historyFoldersKey]);
 
   const filteredActivity = useMemo(() => {
     const q = activitySearch.trim().toLowerCase();

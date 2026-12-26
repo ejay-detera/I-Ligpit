@@ -23,10 +23,12 @@ import { Modal } from "./components/Modal";
 import { SpotlightTour } from "./components/SpotlightTour";
 import { StatusRail } from "./components/StatusRail";
 import {
+  addNeedsReviewToast,
   addToast,
   dismissToast,
   errorHint,
   isRetryable,
+  NEEDS_REVIEW_TOAST_ID,
   NewToast,
   ToastItem,
   toastLifetimeMs,
@@ -140,31 +142,40 @@ export default function App() {
     setToasts((prev) => dismissToast(prev, id));
   }, []);
 
+  const scheduleToastDismiss = useCallback((id: string, kind: ToastItem["kind"]) => {
+    const existingTimer = toastTimersRef.current.get(id);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      toastTimersRef.current.delete(id);
+    }
+    const lifetime = toastLifetimeMs(kind);
+    if (lifetime !== null) {
+      const handle = window.setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        setToasts((cur) => dismissToast(cur, id));
+      }, lifetime);
+      toastTimersRef.current.set(id, handle);
+    }
+  }, []);
+
   const pushToast = useCallback(
     (toast: NewToast) => {
       setToasts((prev) => {
         const next = addToast(prev, toast);
         const inserted = next[0];
         if (inserted) {
-          const existingTimer = toastTimersRef.current.get(inserted.id);
-          if (existingTimer !== undefined) {
-            window.clearTimeout(existingTimer);
-            toastTimersRef.current.delete(inserted.id);
-          }
-          const lifetime = toastLifetimeMs(inserted.kind);
-          if (lifetime !== null) {
-            const handle = window.setTimeout(() => {
-              toastTimersRef.current.delete(inserted.id);
-              setToasts((cur) => dismissToast(cur, inserted.id));
-            }, lifetime);
-            toastTimersRef.current.set(inserted.id, handle);
-          }
+          scheduleToastDismiss(inserted.id, inserted.kind);
         }
         return next;
       });
     },
-    [],
+    [scheduleToastDismiss],
   );
+
+  const pushNeedsReviewToast = useCallback(() => {
+    setToasts((prev) => addNeedsReviewToast(prev, () => setView("review")));
+    scheduleToastDismiss(NEEDS_REVIEW_TOAST_ID, "info");
+  }, [scheduleToastDismiss]);
 
   const pushError = useCallback(
     (err: unknown, retry?: () => void) => {
@@ -286,15 +297,8 @@ export default function App() {
       listen<AppSnapshot>("iligpit://state-changed", (event) => {
         applySnapshot(event.payload);
       }),
-      listen<HistoryEntry>("iligpit://needs-review", (event) => {
-        pushToast({
-          kind: "info",
-          text: `Moved "${event.payload.file_name}" to Not sure.`,
-          action: {
-            label: "Review",
-            onClick: () => setView("review"),
-          },
-        });
+      listen<HistoryEntry>("iligpit://needs-review", () => {
+        pushNeedsReviewToast();
       }),
       listen<AppErrorPayload>("iligpit://error", (event) => {
         pushError(event.payload);
@@ -351,7 +355,7 @@ export default function App() {
         void p.then((unlisten) => unlisten());
       }
     };
-  }, [loadState, applySnapshot, pushToast, pushError, setInfoNotice]);
+  }, [loadState, applySnapshot, pushNeedsReviewToast, pushError, setInfoNotice]);
 
   async function runCommand(id: string, fn: () => Promise<AppSnapshot>) {
     setBusyId(id);

@@ -32,9 +32,14 @@ function formatBatchSummary(s: DropBatchSummary): string {
   return parts.length > 0 ? parts.join(" · ") : "No sortable files in drop";
 }
 
+interface PopoverError {
+  message: string;
+  retry: () => void;
+}
+
 export default function PopoverApp() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<PopoverError | null>(null);
   const [batchNote, setBatchNote] = useState<string | null>(null);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -59,7 +64,7 @@ export default function PopoverApp() {
       applySnapshot(snap);
       setError(null);
     } catch (err) {
-      setError(formatIpcError(err));
+      setError({ message: formatIpcError(err), retry: () => void loadState() });
     }
   }, [applySnapshot]);
 
@@ -83,11 +88,15 @@ export default function PopoverApp() {
       requestAnimationFrame(() => setEntering(true));
     };
 
+    const hidePopover = () => {
+      void invoke("hide_popover").catch((err) => {
+        setError({ message: formatIpcError(err), retry: hidePopover });
+      });
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        void invoke("hide_popover").catch((err) => {
-          setError(formatIpcError(err));
-        });
+        hidePopover();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
@@ -124,7 +133,7 @@ export default function PopoverApp() {
       const snap = await fn();
       applySnapshot(snap);
     } catch (err) {
-      setError(formatIpcError(err));
+      setError({ message: formatIpcError(err), retry: () => void runAction(id, fn) });
     } finally {
       setBusy(null);
     }
@@ -135,7 +144,7 @@ export default function PopoverApp() {
     try {
       await invoke<ScanProgress>("scan_now");
     } catch (err) {
-      setError(formatIpcError(err));
+      setError({ message: formatIpcError(err), retry: () => void triggerScan() });
     }
   }
 
@@ -143,7 +152,7 @@ export default function PopoverApp() {
 
   const openFullApp = (view?: string) => {
     void invoke("open_main_window", { view: view ?? null }).catch((err) => {
-      setError(formatIpcError(err));
+      setError({ message: formatIpcError(err), retry: () => openFullApp(view) });
     });
   };
 
@@ -222,9 +231,13 @@ export default function PopoverApp() {
                 <button
                   type="button"
                   className="popover-text-btn"
-                  onClick={() =>
-                    void invoke("cancel_scan").catch((err) => setError(formatIpcError(err)))
-                  }
+                  onClick={() => {
+                    const retryCancel = () =>
+                      void invoke("cancel_scan").catch((err) =>
+                        setError({ message: formatIpcError(err), retry: retryCancel }),
+                      );
+                    retryCancel();
+                  }}
                 >
                   Cancel
                 </button>
@@ -274,11 +287,15 @@ export default function PopoverApp() {
 
             {error && (
               <div className="popover-alert popover-alert-error" role="alert">
-                <span>{error}</span>
+                <span>{error.message}</span>
                 <button
                   type="button"
                   className="popover-text-btn popover-alert-cta"
-                  onClick={() => void loadState()}
+                  onClick={() => {
+                    const retryFn = error.retry;
+                    setError(null);
+                    retryFn();
+                  }}
                 >
                   Retry
                 </button>
@@ -339,9 +356,13 @@ export default function PopoverApp() {
                 <button
                   type="button"
                   className="option-action-row"
-                  onClick={() =>
-                    void invoke("undock_mascot").catch((err) => setError(formatIpcError(err)))
-                  }
+                  onClick={() => {
+                    const retryUndock = () =>
+                      void invoke("undock_mascot").catch((err) =>
+                        setError({ message: formatIpcError(err), retry: retryUndock }),
+                      );
+                    retryUndock();
+                  }}
                 >
                   <span>Bring Iggy out</span>
                   <span className="option-action-hint">&rsaquo;</span>
@@ -362,11 +383,13 @@ export default function PopoverApp() {
               <button
                 type="button"
                 className="popover-text-btn"
-                onClick={() =>
-                  void invoke("open_destination_root").catch((err) =>
-                    setError(formatIpcError(err)),
-                  )
-                }
+                onClick={() => {
+                  const retryOpen = () =>
+                    void invoke("open_destination_root").catch((err) =>
+                      setError({ message: formatIpcError(err), retry: retryOpen }),
+                    );
+                  retryOpen();
+                }}
               >
                 Open folder
               </button>

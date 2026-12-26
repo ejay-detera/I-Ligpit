@@ -2296,15 +2296,23 @@ input[type="checkbox"]:disabled {
 }
 
 .toast-stack {
-  position: sticky;
-  top: 0;
-  z-index: 20;
+  position: fixed;
+  right: 288px;
+  bottom: 16px;
+  width: min(420px, calc(100vw - 540px));
+  z-index: 40;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  pointer-events: none;
+}
+
+.app-shell:has(.bulk-bar) .toast-stack {
+  bottom: 112px;
 }
 
 .toast {
+  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -2364,14 +2372,21 @@ input[type="checkbox"]:disabled {
 }
 
 .toast-more {
+  pointer-events: auto;
   align-self: flex-end;
-  border: 0;
-  padding: 2px 4px;
-  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  padding: 4px 10px;
+  background: var(--bg-panel);
   font-size: 0.78125rem;
-  color: var(--text-secondary);
-  text-decoration: underline;
+  font-weight: 600;
+  color: var(--text-primary);
+  box-shadow: 0 4px 14px rgba(4, 8, 16, 0.2);
   cursor: pointer;
+}
+
+.toast-more:hover {
+  background: var(--bg-hover);
 }
 
 .error-boundary-card {
@@ -2705,6 +2720,11 @@ dialog.scan-modal.tour::backdrop {
   .sidebar-status-card {
     display: flex;
   }
+
+  .toast-stack {
+    right: 16px;
+    width: min(420px, calc(100vw - 260px));
+  }
 }
 
 @media (max-width: 820px) {
@@ -2731,6 +2751,12 @@ dialog.scan-modal.tour::backdrop {
   .app-shell {
     grid-template-columns: 1fr;
     grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .toast-stack {
+    left: 16px;
+    right: 16px;
+    width: auto;
   }
 
   .sidebar {

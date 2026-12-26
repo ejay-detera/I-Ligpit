@@ -9,9 +9,33 @@ export interface ToastItem {
   id: string;
   kind: ToastKind;
   text: string;
+  count?: number;
   hint?: string | null;
   onRetry?: () => void;
   action?: ToastAction;
+}
+
+export const NEEDS_REVIEW_TOAST_ID = "needs-review-summary";
+
+export function addNeedsReviewToast(list: ToastItem[], onReview: () => void): ToastItem[] {
+  const existing = list.find((item) => item.id === NEEDS_REVIEW_TOAST_ID);
+  const count = (existing?.count ?? 0) + 1;
+  const entry: ToastItem = {
+    id: NEEDS_REVIEW_TOAST_ID,
+    kind: "info",
+    text:
+      count === 1
+        ? "Moved 1 file to Not sure."
+        : `Moved ${count} files to Not sure.`,
+    count,
+    hint: null,
+    action: {
+      label: "Review",
+      onClick: onReview,
+    },
+  };
+  const rest = list.filter((item) => item.id !== NEEDS_REVIEW_TOAST_ID);
+  return [entry, ...rest];
 }
 
 export type NewToast = Omit<ToastItem, "id"> & { id?: string };
