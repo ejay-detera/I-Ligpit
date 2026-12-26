@@ -346,6 +346,8 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       await page.locator("#rule-keywords").fill("payout, allowance");
       await page.getByRole("button", { name: "Create rule" }).click();
       await expect(page.getByText("Payroll — Payroll/")).toBeVisible();
+      // #14: wait past the 100ms debounce and confirm sandbox updates to Payroll
+      await expect(page.locator(".sandbox-result")).toContainText("Payroll", { timeout: 5_000 });
       // Re-scan prompt banner appears when rules saved with pending review items
       await shot(page, "15-rules-dark");
       await page.getByRole("button", { name: "Re-scan" }).first().click();

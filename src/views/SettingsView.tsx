@@ -10,7 +10,7 @@ import {
   RestoreCommandResult,
   ReverseAllInfo,
 } from "../types";
-import { baseName, sameWinPath } from "./viewUtils";
+import { baseName, renderPathWithBreaks, sameWinPath } from "./viewUtils";
 
 interface SettingsViewProps {
   snapshot: AppSnapshot;
@@ -190,7 +190,7 @@ export function SettingsView({
       <div className="settings-col">
         <section className="settings-card">
           <h2>Library folder</h2>
-          <span className="mono-path">{destRoot}</span>
+          <span className="mono-path">{renderPathWithBreaks(destRoot)}</span>
           <div className="settings-actions">
             <button
               type="button"
@@ -222,7 +222,7 @@ export function SettingsView({
         <section className="settings-card">
           <h2>Watched folders</h2>
           <span className="field-hint">
-            Live watching monitors all folders below. Downloads is the default scan source — change it here or in the top bar.
+            Live watching monitors all folders below. Downloads is the default scan source — change it here or on the Activity screen.
           </span>
           {(snapshot.missing_watched_dirs?.length ?? 0) > 0 && (
             <p className="inline-error" role="alert">
@@ -245,7 +245,7 @@ export function SettingsView({
                 return (
                   <div key={dir} className="settings-path-item">
                     <div className="settings-path-meta">
-                      <span className="mono-path">{dir}</span>
+                      <span className="mono-path">{renderPathWithBreaks(dir)}</span>
                       {isDef && <span className="default-tag">Default</span>}
                       {isMissing && <span className="missing-tag">Folder missing on disk</span>}
                     </div>
@@ -660,7 +660,7 @@ export function SettingsView({
             <>
               <p className="field-hint">
                 If an original folder is gone:{" "}
-                <span className="mono-path">{reverseAllTarget.downloads_dir}</span>
+                <span className="mono-path">{renderPathWithBreaks(reverseAllTarget.downloads_dir)}</span>
               </p>
               <div className="modal-warn-box">
                 Existing files are never overwritten (copies get numbered). Sorting pauses so
