@@ -28,3 +28,7 @@ dist-ssr
 /School/
 /Screenshots/
 /_Duplicates/
+
+# Playwright artifacts
+/playwright-report/
+/test-results/

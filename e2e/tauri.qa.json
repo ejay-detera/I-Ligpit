@@ -1,0 +1,15 @@
+{
+  "productName": "I-Ligpit QA",
+  "identifier": "com.iligpit.qa",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "I-Ligpit QA",
+        "width": 1160,
+        "height": 640,
+        "visible": false
+      }
+    ]
+  }
+}
