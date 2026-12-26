@@ -6,6 +6,7 @@ import {
   resolveLearnKeyword,
   suggestKeywordClient,
   suggestTopicOrCourseKeyword,
+  undoneDestinationInfo,
 } from "./viewUtils";
 
 function makeEntry(fileName: string): HistoryEntry {
@@ -85,5 +86,30 @@ describe("isValidFolderSuggestion", () => {
     expect(isValidFolderSuggestion("CONOUT$")).toBe(false);
     expect(isValidFolderSuggestion("trail.")).toBe(false);
     expect(isValidFolderSuggestion("../escape")).toBe(false);
+  });
+});
+
+describe("undoneDestinationInfo", () => {
+  it("detects watched folders, subfolders, prefix traps, and unwatched origins", () => {
+    const watched = ["C:\\Users\\demo\\Downloads"];
+
+    const exact = undoneDestinationInfo("C:\\Users\\demo\\Downloads\\notes.pdf", watched);
+    expect(exact.folderName).toBe("Downloads");
+    expect(exact.isWatched).toBe(true);
+    expect(exact.tooltip).toBe("This went back to Downloads. Press Scan now to sort it again.");
+
+    const nested = undoneDestinationInfo("c:/users/demo/downloads/Week 1/notes.pdf", watched);
+    expect(nested.folderName).toBe("Week 1");
+    expect(nested.isWatched).toBe(true);
+
+    const prefixTrap = undoneDestinationInfo("C:\\Users\\demo\\Downloads2\\notes.pdf", watched);
+    expect(prefixTrap.folderName).toBe("Downloads2");
+    expect(prefixTrap.isWatched).toBe(false);
+    expect(prefixTrap.tooltip).toBe("This went back to Downloads2. Drop it on Iggy to sort it again.");
+
+    const desktop = undoneDestinationInfo("C:\\Users\\demo\\Desktop\\drop.pdf", watched);
+    expect(desktop.folderName).toBe("Desktop");
+    expect(desktop.isWatched).toBe(false);
+    expect(desktop.tooltip).toBe("This went back to Desktop. Drop it on Iggy to sort it again.");
   });
 });

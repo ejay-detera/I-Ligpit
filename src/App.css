@@ -986,6 +986,21 @@ input[type="checkbox"]:disabled {
   overflow: hidden;
 }
 
+.panel-activity {
+  overflow: visible;
+}
+
+.panel-activity .day-header:first-child {
+  border-top-left-radius: var(--radius-lg);
+  border-top-right-radius: var(--radius-lg);
+}
+
+.panel-activity .row-list > .activity-row:last-child,
+.panel-activity .pagination-bar {
+  border-bottom-left-radius: var(--radius-lg);
+  border-bottom-right-radius: var(--radius-lg);
+}
+
 .panel-transparent {
   background: transparent;
   border: 0;
@@ -1124,6 +1139,60 @@ input[type="checkbox"]:disabled {
 
 .activity-dest.is-undone {
   color: var(--status-undone);
+}
+
+.info-tip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: var(--text-muted);
+  cursor: help;
+}
+
+.info-tip-wrap:hover,
+.info-tip-wrap:focus-visible {
+  color: var(--text-primary);
+}
+
+.info-tip-wrap:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.info-tip-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.info-tip {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  width: max-content;
+  max-width: 260px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font-size: 0.78125rem;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: normal;
+  box-shadow: 0 8px 20px rgba(4, 8, 16, 0.28);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(2px);
+  transition: opacity var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.info-tip-wrap:hover .info-tip,
+.info-tip-wrap:focus-visible .info-tip {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 .activity-time {

@@ -226,6 +226,13 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       const schoolCountBeforeUndo = await page.locator(".folder-card", { hasText: "School" }).locator(".folder-count").innerText();
       await reportRow.getByRole("button", { name: "Undo" }).click();
       await expect(reportRow.locator(".is-undone")).toBeVisible();
+      await expect(reportRow.locator(".is-undone")).toContainText("Back in watched");
+      const infoIcon = reportRow.locator(".info-tip-wrap");
+      await infoIcon.hover();
+      await expect(reportRow.locator(".info-tip")).toBeVisible();
+      await expect(reportRow.locator(".info-tip")).toContainText(
+        "This went back to watched. Press Scan now to sort it again.",
+      );
       await page.waitForTimeout(400);
       const schoolCountAfterUndo = await page.locator(".folder-card", { hasText: "School" }).locator(".folder-count").innerText();
       console.log(`[QA CHECK] School folder count before Undo = "${schoolCountBeforeUndo}", after Undo = "${schoolCountAfterUndo}"`);
