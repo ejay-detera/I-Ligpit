@@ -1895,7 +1895,7 @@ fn inspect_reverse_all(
         .download_dir()
         .map_err(|e| AppError::FileNotFound(format!("Downloads folder not found: {e}")))?;
     let guard = lock_state(&state)?;
-    mover::inspect_reverse_all(&downloads, &guard.config)
+    mover::inspect_reverse_all(&downloads, &guard.config, &guard.history)
 }
 
 #[tauri::command]
