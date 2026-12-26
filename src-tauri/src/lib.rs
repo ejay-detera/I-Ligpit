@@ -2706,13 +2706,7 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                 Err(AppError::FileNotFound(_)) => continue,
                 Err(AppError::FileLocked(_)) => {
                     if !retries.schedule(path.clone(), attempt, std::time::Instant::now()) {
-                        let _ = app.emit(
-                            "iligpit://error",
-                            AppError::FileLocked(format!(
-                                "File remained locked after retries: {}",
-                                path.display()
-                            )),
-                        );
+                        let _ = app.emit("iligpit://error", AppError::file_locked(&path));
                     }
                     continue;
                 }
@@ -2837,13 +2831,7 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                     Ok(None) => None,
                     Err(AppError::FileLocked(_)) => {
                         if !retries.schedule(path.clone(), attempt, std::time::Instant::now()) {
-                            let _ = app.emit(
-                                "iligpit://error",
-                                AppError::FileLocked(format!(
-                                    "File remained locked after retries: {}",
-                                    path.display()
-                                )),
-                            );
+                            let _ = app.emit("iligpit://error", AppError::file_locked(&path));
                         }
                         None
                     }

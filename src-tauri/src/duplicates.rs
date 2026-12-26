@@ -61,8 +61,8 @@ pub fn sha256_file_bounded_cancellable(
     if cancel.load(Ordering::Relaxed) {
         return Ok(HashOutcome::Cancelled);
     }
-    let meta =
-        std::fs::metadata(path).map_err(|e| AppError::io("inspect file size before hashing", e))?;
+    let meta = std::fs::metadata(path)
+        .map_err(|e| AppError::io_or_locked("inspect file size before hashing", path, e))?;
     if meta.len() > max_bytes {
         return Ok(HashOutcome::Ready(None));
     }
@@ -78,7 +78,8 @@ pub fn sha256_file(path: &Path) -> AppResult<String> {
 }
 
 fn sha256_file_cancellable(path: &Path, cancel: Option<&AtomicBool>) -> AppResult<Option<String>> {
-    let file = File::open(path).map_err(|e| AppError::io("open file for hashing", e))?;
+    let file =
+        File::open(path).map_err(|e| AppError::io_or_locked("open file for hashing", path, e))?;
     let mut reader = BufReader::new(file);
     let mut hasher = Sha256::new();
     let mut buf = [0u8; HASH_BUFFER_SIZE];
@@ -88,7 +89,7 @@ fn sha256_file_cancellable(path: &Path, cancel: Option<&AtomicBool>) -> AppResul
         }
         let read = reader
             .read(&mut buf)
-            .map_err(|e| AppError::io("read file for hashing", e))?;
+            .map_err(|e| AppError::io_or_locked("read file for hashing", path, e))?;
         if read == 0 {
             break;
         }
@@ -271,5 +272,27 @@ mod tests {
             sha256_file_bounded_cancellable(&sample, 4096, &active).unwrap(),
             HashOutcome::Ready(Some(expected))
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hashing_exclusively_locked_file_returns_friendly_file_locked_error() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tmp = tempdir().unwrap();
+        let locked = tmp.path().join("open_report.pdf");
+        fs::write(&locked, b"secret bytes").unwrap();
+        let _guard = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&locked)
+            .unwrap();
+
+        let err = sha256_file_bounded(&locked, 4096).unwrap_err();
+        assert!(matches!(err, AppError::FileLocked(_)));
+        let msg = err.to_string();
+        assert!(msg.contains("open_report.pdf is open in another program."));
+        assert!(!msg.contains("os error 32"));
     }
 }

@@ -359,10 +359,10 @@ where
 {
     let copy_result = {
         let mut src_file = fs::File::open(src)
-            .map_err(|e| AppError::io("open source before cross-volume copy", e))?;
+            .map_err(|e| AppError::io_or_locked("open source before cross-volume copy", src, e))?;
         let src_len = src_file
             .metadata()
-            .map_err(|e| AppError::io("read source size before copy", e))?
+            .map_err(|e| AppError::io_or_locked("read source size before copy", src, e))?
             .len();
         let mut dest_file = match fs::OpenOptions::new()
             .write(true)
@@ -403,10 +403,7 @@ where
                     let _ = fs::remove_file(dest);
                 }
                 return if is_lock_error(&err) {
-                    Err(AppError::FileLocked(format!(
-                        "Source file locked after cross-volume copy; new copy removed: {} ({err})",
-                        src.display()
-                    )))
+                    Err(AppError::file_locked(src))
                 } else {
                     Err(AppError::io("remove source after copy", err))
                 };
@@ -423,31 +420,35 @@ pub fn safe_move_file(src: &Path, dest: &Path) -> AppResult<()> {
             dest.display()
         )));
     }
+    let created_parent = dest.parent().is_some_and(|p| !p.exists());
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io("create destination folder", e))?;
     }
-    for attempt in 1..=MOVE_RETRY_ATTEMPTS {
-        match fs::rename(src, dest) {
-            Ok(()) => return Ok(()),
-            Err(err) if is_cross_device_error(&err) => {
-                return cross_device_move_with(src, dest, |p| fs::remove_file(p));
+    let result = (|| {
+        for attempt in 1..=MOVE_RETRY_ATTEMPTS {
+            match fs::rename(src, dest) {
+                Ok(()) => return Ok(()),
+                Err(err) if is_cross_device_error(&err) => {
+                    return cross_device_move_with(src, dest, |p| fs::remove_file(p));
+                }
+                Err(err) if is_lock_error(&err) && attempt < MOVE_RETRY_ATTEMPTS => {
+                    thread::sleep(Duration::from_millis(80 * attempt as u64));
+                }
+                Err(err) if is_lock_error(&err) => {
+                    return Err(AppError::file_locked(src));
+                }
+                Err(err) => return Err(AppError::io("move file", err)),
             }
-            Err(err) if is_lock_error(&err) && attempt < MOVE_RETRY_ATTEMPTS => {
-                thread::sleep(Duration::from_millis(80 * attempt as u64));
-            }
-            Err(err) if is_lock_error(&err) => {
-                return Err(AppError::FileLocked(format!(
-                    "File locked after {MOVE_RETRY_ATTEMPTS} attempts: {} ({err})",
-                    src.display()
-                )));
-            }
-            Err(err) => return Err(AppError::io("move file", err)),
         }
+        Err(AppError::file_locked(src))
+    })();
+    if result.is_err()
+        && created_parent
+        && let Some(parent) = dest.parent()
+    {
+        let _ = fs::remove_dir(parent);
     }
-    Err(AppError::FileLocked(format!(
-        "Unable to move locked file: {}",
-        src.display()
-    )))
+    result
 }
 
 fn is_cross_device_error(err: &std::io::Error) -> bool {
@@ -658,6 +659,7 @@ where
         }
     };
 
+    let mut created_target_dir = false;
     let final_dest = if config.dry_run {
         let proposed = collision_safe_path(&target_dir.join(&file_name));
         if !proposed.starts_with(&config.destination_root) {
@@ -665,16 +667,33 @@ where
         }
         proposed
     } else {
+        created_target_dir = !target_dir.exists();
         fs::create_dir_all(&target_dir).map_err(|e| AppError::io("create target folder", e))?;
-        let safe_target_dir = ensure_within_root(&config.destination_root, &target_dir)?;
-        let proposed_dest = collision_safe_path(&safe_target_dir.join(&file_name));
-        ensure_within_root(&config.destination_root, &proposed_dest)?
+        let prep = (|| {
+            let safe_target_dir = ensure_within_root(&config.destination_root, &target_dir)?;
+            let proposed_dest = collision_safe_path(&safe_target_dir.join(&file_name));
+            ensure_within_root(&config.destination_root, &proposed_dest)
+        })();
+        match prep {
+            Ok(p) => p,
+            Err(err) => {
+                if created_target_dir {
+                    let _ = fs::remove_dir(&target_dir);
+                }
+                return Err(err);
+            }
+        }
     };
 
     let final_status = if config.dry_run {
         ActionStatus::DryRun
     } else {
-        safe_move_file(&src_canon, &final_dest)?;
+        if let Err(err) = safe_move_file(&src_canon, &final_dest) {
+            if created_target_dir {
+                let _ = fs::remove_dir(&target_dir);
+            }
+            return Err(err);
+        }
         if status != ActionStatus::Duplicate && !hash.is_empty() {
             hash_index.record(hash.clone(), final_dest.clone());
         }
@@ -1637,6 +1656,7 @@ where
         )
     };
 
+    let mut created_target_dir = false;
     let final_dest = if config.dry_run {
         let proposed = collision_safe_path(&target_dir.join(&file_name));
         if !proposed.starts_with(&config.destination_root) {
@@ -1644,10 +1664,22 @@ where
         }
         proposed
     } else {
+        created_target_dir = !target_dir.exists();
         fs::create_dir_all(&target_dir).map_err(|e| AppError::io("create target folder", e))?;
-        let safe_target_dir = ensure_within_root(&config.destination_root, &target_dir)?;
-        let proposed_dest = collision_safe_path(&safe_target_dir.join(&file_name));
-        ensure_within_root(&config.destination_root, &proposed_dest)?
+        let prep = (|| {
+            let safe_target_dir = ensure_within_root(&config.destination_root, &target_dir)?;
+            let proposed_dest = collision_safe_path(&safe_target_dir.join(&file_name));
+            ensure_within_root(&config.destination_root, &proposed_dest)
+        })();
+        match prep {
+            Ok(p) => p,
+            Err(err) => {
+                if created_target_dir {
+                    let _ = fs::remove_dir(&target_dir);
+                }
+                return Err(err);
+            }
+        }
     };
 
     if config.dry_run {
@@ -1671,7 +1703,12 @@ where
         return Ok(Some(entry));
     }
 
-    safe_move_file(&src_canon, &final_dest)?;
+    if let Err(err) = safe_move_file(&src_canon, &final_dest) {
+        if created_target_dir {
+            let _ = fs::remove_dir(&target_dir);
+        }
+        return Err(err);
+    }
     if !hash.is_empty() {
         hash_index.remove_if_path(&hash, &src_canon);
         if status != ActionStatus::Duplicate {
@@ -2502,5 +2539,34 @@ mod tests {
         assert_eq!(entry.status, ActionStatus::NeedsReview);
         assert!(entry.reason.contains("encrypted PDF"));
         assert!(!entry.reason.contains("encrypted payload"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_move_returns_friendly_error_and_removes_empty_new_folder() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (_tmp, downloads, mut cfg) = setup_env();
+        cfg.dry_run = false;
+        let locked = downloads.join("lecture_locked.pdf");
+        fs::write(&locked, b"lecture bytes").unwrap();
+        let _guard = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(1)
+            .open(&locked)
+            .unwrap();
+
+        let mut index = HashIndex::default();
+        let mut history = HistoryStore::default();
+        let err = process_file(&locked, &cfg, &mut index, &mut history, None).unwrap_err();
+        assert!(matches!(err, AppError::FileLocked(_)));
+        let msg = err.to_string();
+        assert!(msg.contains("lecture_locked.pdf is open in another program."));
+        assert!(!msg.contains("os error 32"));
+        assert!(
+            !cfg.destination_root.join("School").exists(),
+            "empty School folder created for a failed move must be cleaned up"
+        );
     }
 }

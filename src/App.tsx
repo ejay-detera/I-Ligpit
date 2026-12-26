@@ -173,7 +173,7 @@ export default function App() {
       pushToast({
         kind: "error",
         text,
-        hint: errorHint(kind),
+        hint: kind === "file_locked" && /close it, then retry/i.test(text) ? null : errorHint(kind),
         onRetry: retry && isRetryable(kind) ? retry : undefined,
       });
     },

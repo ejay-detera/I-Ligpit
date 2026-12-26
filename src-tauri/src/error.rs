@@ -26,6 +26,30 @@ impl AppError {
         Self::Io(format!("{context}: {err}"))
     }
 
+    pub fn is_os_lock_error(err: &std::io::Error) -> bool {
+        matches!(err.raw_os_error(), Some(32) | Some(33))
+    }
+
+    pub fn file_locked(path: &Path) -> Self {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| path.display().to_string());
+        Self::FileLocked(format!(
+            "{name} is open in another program. Close it, then retry."
+        ))
+    }
+
+    pub fn io_or_locked(context: &str, path: &Path, err: std::io::Error) -> Self {
+        if Self::is_os_lock_error(&err) {
+            Self::file_locked(path)
+        } else {
+            Self::io(context, err)
+        }
+    }
+
     pub fn path_escape(path: &Path) -> Self {
         Self::PathEscape(format!(
             "Refused path outside configured I-Ligpit roots: {}",
