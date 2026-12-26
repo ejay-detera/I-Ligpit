@@ -11,6 +11,7 @@ import {
 } from "../types";
 import { pickFolders } from "./activityData";
 import { ActivityHero } from "./ActivityHero";
+import { fuzzyMatches } from "./search";
 import {
   baseName,
   CreateFolderModalState,
@@ -192,7 +193,6 @@ export function ActivityView({
   }, [featuredFoldersKey, historyFoldersKey]);
 
   const filteredActivity = useMemo(() => {
-    const q = activitySearch.trim().toLowerCase();
     return history.filter((entry) => {
       if (activityFilter === "needs_review" && !(entry.status === "needs_review" && !entry.undone)) {
         return false;
@@ -200,19 +200,30 @@ export function ActivityView({
       if (activityFilter === "sorted" && entry.status !== "moved") {
         return false;
       }
-      if (!q) return true;
-      return (
-        entry.file_name.toLowerCase().includes(q) ||
-        entry.destination_path.toLowerCase().includes(q) ||
-        entry.reason.toLowerCase().includes(q)
-      );
+      const displayName =
+        entry.status !== "dry_run" && entry.destination_path
+          ? baseName(entry.destination_path) || entry.file_name
+          : entry.file_name;
+      const returnedFolder =
+        entry.undone || entry.status === "undone"
+          ? undoneDestinationInfo(entry.source_path, watchedDirsList).folderName
+          : null;
+      return fuzzyMatches(activitySearch, [
+        entry.file_name,
+        displayName,
+        entry.destination_path,
+        returnedFolder,
+        entry.reason,
+      ]);
     });
-  }, [history, activityFilter, activitySearch]);
+  }, [history, activityFilter, activitySearch, watchedDirsList]);
 
-  const selectedReviewCount = useMemo(
-    () => reviewEntries.filter((e) => selectedActivityIds[e.id]).length,
-    [reviewEntries, selectedActivityIds],
-  );
+  const visibleSelectedReviewEntries = useMemo(() => {
+    const visibleIds = new Set(filteredActivity.map((e) => e.id));
+    return reviewEntries.filter((e) => visibleIds.has(e.id) && selectedActivityIds[e.id]);
+  }, [filteredActivity, reviewEntries, selectedActivityIds]);
+
+  const selectedReviewCount = visibleSelectedReviewEntries.length;
 
   const activitySlice = paginate(filteredActivity, activityPage, ACTIVITY_PAGE_SIZE);
 
@@ -222,8 +233,13 @@ export function ActivityView({
     if (listRef.current) listRef.current.scrollTop = 0;
   }
 
-  function clearBulkState() {
-    setSelectedActivityIds({});
+  function clearBulkState(targets?: HistoryEntry[]) {
+    setSelectedActivityIds((prev) => {
+      if (!targets) return {};
+      const next = { ...prev };
+      for (const item of targets) delete next[item.id];
+      return next;
+    });
     setBulkMoveOpen(false);
     setBulkTarget("");
   }
@@ -250,7 +266,7 @@ export function ActivityView({
         setBulkError(msg);
         setBannerError(msg);
       } else {
-        clearBulkState();
+        clearBulkState(selected);
       }
     } catch (err) {
       const msg = formatIpcError(err);
@@ -262,7 +278,7 @@ export function ActivityView({
   }
 
   async function handleBulkMove() {
-    const selected = reviewEntries.filter((e) => selectedActivityIds[e.id]);
+    const selected = visibleSelectedReviewEntries;
     if (selected.length === 0) {
       setBulkError("Select at least one Not sure file first.");
       return;
@@ -286,7 +302,7 @@ export function ActivityView({
         learnKeyword: pickTopKeyword(selected) || null,
         saveRule: false,
         sourceKey: "bulk",
-        onSuccess: clearBulkState,
+        onSuccess: () => clearBulkState(selected),
       });
       return;
     }
@@ -294,10 +310,9 @@ export function ActivityView({
   }
 
   function handleSaveRuleFromSelection() {
-    const selected = reviewEntries.filter((e) => selectedActivityIds[e.id]);
+    const selected = visibleSelectedReviewEntries;
     const kw = pickTopKeyword(selected);
-    setSelectedActivityIds({});
-    setBulkMoveOpen(false);
+    clearBulkState(selected);
     onSaveRuleFromSelection({
       id: null,
       name: kw ? kw.toUpperCase() : "",
@@ -603,8 +618,7 @@ export function ActivityView({
               type="button"
               className="bulk-clear-btn"
               onClick={() => {
-                setSelectedActivityIds({});
-                setBulkMoveOpen(false);
+                clearBulkState(visibleSelectedReviewEntries);
                 setBulkError(null);
               }}
             >

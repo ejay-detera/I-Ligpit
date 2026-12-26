@@ -520,6 +520,10 @@ input[type="checkbox"]:disabled {
   flex-shrink: 0;
 }
 
+.panel-paged > .search-wrap {
+  flex-shrink: 0;
+}
+
 .panel-paged > .empty-state {
   flex: 1 1 auto;
   justify-content: center;
@@ -1006,6 +1010,7 @@ input[type="checkbox"]:disabled {
   border: 0;
   border-radius: 0;
   gap: 10px;
+  overflow: visible;
 }
 
 .day-header {

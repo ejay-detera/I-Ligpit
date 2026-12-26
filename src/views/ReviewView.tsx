@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { IconCheck, IconFolder, IconMinus, IconPlus } from "../components/Icons";
+import { IconCheck, IconFolder, IconMinus, IconPlus, IconSearch } from "../components/Icons";
+import { fuzzyMatches } from "./search";
 import {
   AppSnapshot,
   BatchAssignResult,
@@ -163,6 +164,7 @@ export function ReviewView({
   onScrollTop,
 }: ReviewViewProps) {
   const [reviewPage, setReviewPage] = useState(1);
+  const [reviewSearch, setReviewSearch] = useState("");
   const [groupChoice, setGroupChoice] = useState<Record<string, string>>({});
   const [groupSelected, setGroupSelected] = useState<Record<string, boolean>>({});
   const [groupExpanded, setGroupExpanded] = useState<Record<string, boolean>>({});
@@ -172,7 +174,22 @@ export function ReviewView({
   const listRef = useRef<HTMLDivElement | null>(null);
   const groupInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
-  const reviewGroups = useMemo(() => buildReviewGroups(reviewEntries), [reviewEntries]);
+  const filteredReviewEntries = useMemo(
+    () =>
+      reviewEntries.filter((entry) =>
+        fuzzyMatches(reviewSearch, [
+          entry.file_name,
+          entry.destination_path,
+          entry.reason,
+          ...(entry.suggested_folders ?? []),
+        ]),
+      ),
+    [reviewEntries, reviewSearch],
+  );
+  const reviewGroups = useMemo(
+    () => buildReviewGroups(filteredReviewEntries),
+    [filteredReviewEntries],
+  );
   const reviewGroupSlice = paginate(reviewGroups, reviewPage, REVIEW_GROUP_PAGE_SIZE);
 
   function goToPage(next: number) {
@@ -269,6 +286,27 @@ export function ReviewView({
 
   return (
     <section className="panel panel-paged panel-transparent" aria-label="Items needing review">
+      {reviewEntries.length > 0 && (
+        <div className="search-wrap">
+          <span className="search-icon" aria-hidden="true">
+            <IconSearch />
+          </span>
+          <label className="sr-only" htmlFor="review-search">
+            Search files needing review
+          </label>
+          <input
+            id="review-search"
+            type="search"
+            className="search-input"
+            placeholder="Search files, folders, or reason"
+            value={reviewSearch}
+            onChange={(e) => {
+              setReviewSearch(e.target.value);
+              setReviewPage(1);
+            }}
+          />
+        </div>
+      )}
       {reviewEntries.length === 0 ? (
         <div className="panel empty-state">
           <IconCheck />
@@ -277,6 +315,12 @@ export function ReviewView({
             When I-Ligpit reads a file it cannot match confidently, it routes it to{" "}
             {destRoot}\Not sure and notifies you here.
           </p>
+        </div>
+      ) : filteredReviewEntries.length === 0 ? (
+        <div className="panel empty-state">
+          <IconSearch />
+          <h2>No files match this search</h2>
+          <p>Try clearing the search query.</p>
         </div>
       ) : (
         <>
