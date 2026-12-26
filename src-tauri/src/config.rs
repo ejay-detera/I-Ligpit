@@ -291,6 +291,17 @@ impl AppConfig {
     }
 
     pub fn set_destination_root(&mut self, dir: &Path) -> AppResult<PathBuf> {
+        self.set_destination_root_with_drive_check(dir, crate::mover::is_fixed_local_drive)
+    }
+
+    pub fn set_destination_root_with_drive_check<F>(
+        &mut self,
+        dir: &Path,
+        is_fixed_drive: F,
+    ) -> AppResult<PathBuf>
+    where
+        F: FnOnce(&Path) -> bool,
+    {
         if !dir.is_dir() {
             return Err(AppError::FileNotFound(format!(
                 "Folder does not exist: {}",
@@ -300,13 +311,45 @@ impl AppConfig {
         let canon = crate::mover::clean_path(
             fs::canonicalize(dir).map_err(|e| AppError::io("canonicalize library folder", e))?,
         );
-        if crate::mover::is_protected_system_path(&canon) {
+        if !is_fixed_drive(&canon) {
+            return Err(AppError::InvalidFolderName(
+                "Library folder must be on a fixed local drive. USB and network drives are not supported in beta.".to_string(),
+            ));
+        }
+        self.validate_destination_candidate(&canon)?;
+        let is_non_empty = fs::read_dir(&canon)
+            .map_err(|e| AppError::io("read library folder", e))?
+            .next()
+            .is_some();
+        let already_library = canon
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("I-Ligpit Library"))
+            && (canon.join(NOT_SURE_DIR).is_dir() || canon.join(DUPLICATES_DIR).is_dir());
+        let resolved = if is_non_empty && !already_library {
+            let sub = canon.join("I-Ligpit Library");
+            self.validate_destination_candidate(&sub)?;
+            sub
+        } else {
+            canon
+        };
+        let prev = self.destination_root.clone();
+        self.destination_root = resolved.clone();
+        if let Err(err) = self.ensure_system_dirs() {
+            self.destination_root = prev;
+            return Err(err);
+        }
+        Ok(resolved)
+    }
+
+    fn validate_destination_candidate(&self, candidate: &Path) -> AppResult<()> {
+        if crate::mover::is_protected_system_path(candidate) {
             return Err(AppError::PathEscape(format!(
                 "Refused protected system folder: {}",
-                canon.display()
+                candidate.display()
             )));
         }
-        if has_git_ancestor(&canon) {
+        if has_git_ancestor(candidate) {
             return Err(AppError::InvalidFolderName(
                 "Cannot use a git repository (or folder inside one) as the I-Ligpit sorted library".to_string(),
             ));
@@ -314,19 +357,13 @@ impl AppConfig {
         let overlaps_watched = self
             .watched_dirs
             .iter()
-            .any(|watched| paths_overlap(&canon, watched));
+            .any(|watched| paths_overlap(candidate, watched));
         if overlaps_watched {
             return Err(AppError::InvalidFolderName(
                 "Sorted library folder cannot be inside or contain a watched folder".to_string(),
             ));
         }
-        let prev = self.destination_root.clone();
-        self.destination_root = canon.clone();
-        if let Err(err) = self.ensure_system_dirs() {
-            self.destination_root = prev;
-            return Err(err);
-        }
-        Ok(canon)
+        Ok(())
     }
 
     pub fn add_watched_dir(&mut self, dir: &Path) -> AppResult<PathBuf> {
@@ -1012,6 +1049,44 @@ mod tests {
         assert_eq!(updated, crate::mover::clean_path(fs::canonicalize(&new_lib).unwrap()));
         assert!(cfg.not_sure_dir().is_dir());
         assert!(cfg.duplicates_dir().is_dir());
+    }
+
+    #[test]
+    fn set_destination_root_creates_library_subfolder_for_non_empty_dir() {
+        let tmp = tempdir().unwrap();
+        let watched = tmp.path().join("Downloads");
+        let docs = tmp.path().join("Documents");
+        fs::create_dir_all(&watched).unwrap();
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("existing.txt"), b"keep me").unwrap();
+
+        let mut cfg = AppConfig::with_defaults(vec![watched], tmp.path().join("Initial"));
+        let updated = cfg.set_destination_root(&docs).unwrap();
+        let expected = crate::mover::clean_path(fs::canonicalize(&docs).unwrap()).join("I-Ligpit Library");
+        assert_eq!(updated, expected);
+        assert!(docs.join("existing.txt").exists());
+        assert!(expected.join(NOT_SURE_DIR).is_dir());
+        assert!(expected.join(DUPLICATES_DIR).is_dir());
+
+        let reused = cfg.set_destination_root(&expected).unwrap();
+        assert_eq!(reused, expected);
+    }
+
+    #[test]
+    fn set_destination_root_rejects_non_fixed_drive() {
+        let tmp = tempdir().unwrap();
+        let watched = tmp.path().join("Downloads");
+        let usb = tmp.path().join("UsbDrive");
+        let initial = tmp.path().join("Initial");
+        fs::create_dir_all(&watched).unwrap();
+        fs::create_dir_all(&usb).unwrap();
+
+        let mut cfg = AppConfig::with_defaults(vec![watched], initial.clone());
+        let err = cfg
+            .set_destination_root_with_drive_check(&usb, |_| false)
+            .unwrap_err();
+        assert!(err.to_string().contains("fixed local drive"));
+        assert_eq!(cfg.destination_root, initial);
     }
 
     #[test]

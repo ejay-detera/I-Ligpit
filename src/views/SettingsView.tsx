@@ -70,7 +70,13 @@ export function SettingsView({
       setBusyId("change-dest");
       const snap = await invoke<AppSnapshot>("set_destination_root", { path: picked });
       setSnapshot(snap);
-      setInfoNotice(`Sorted library updated to ${snap.config.destination_root}`);
+      if (sameWinPath(snap.config.destination_root, picked)) {
+        setInfoNotice(`Sorted library updated to ${snap.config.destination_root}`);
+      } else {
+        setInfoNotice(
+          `Folder was not empty, so I-Ligpit created and selected ${snap.config.destination_root}`,
+        );
+      }
     } catch (err) {
       setDestError(formatIpcError(err));
     } finally {

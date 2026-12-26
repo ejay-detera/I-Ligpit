@@ -1009,6 +1009,37 @@ pub fn assign_duplicate_file(
 }
 
 #[cfg(windows)]
+pub fn is_fixed_local_drive(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Component;
+
+    const DRIVE_FIXED: u32 = 3;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+    }
+
+    let cleaned = clean_path(path.to_path_buf());
+    let raw = cleaned.to_string_lossy();
+    if raw.starts_with(r"\\") {
+        return false;
+    }
+    let Some(Component::Prefix(prefix)) = cleaned.components().next() else {
+        return false;
+    };
+    let root = format!("{}\\", prefix.as_os_str().to_string_lossy());
+    let mut wide: Vec<u16> = std::ffi::OsStr::new(&root).encode_wide().collect();
+    wide.push(0);
+    unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_FIXED }
+}
+
+#[cfg(not(windows))]
+pub fn is_fixed_local_drive(_path: &Path) -> bool {
+    true
+}
+
+#[cfg(windows)]
 pub fn send_to_recycle_bin(path: &Path) -> AppResult<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::UI::Shell::{
@@ -1521,7 +1552,67 @@ pub fn restore_and_delete_subject_folder(
     })
 }
 
-pub fn inspect_reverse_all(downloads_dir: &Path, config: &AppConfig) -> AppResult<ReverseAllInfo> {
+fn collect_restorable_files(
+    config: &AppConfig,
+    history: &HistoryStore,
+) -> AppResult<(Vec<PathBuf>, usize)> {
+    let mut files = Vec::new();
+    let mut seen_files = std::collections::HashSet::new();
+    let mut seen_dirs = std::collections::HashSet::new();
+    let dest_root_canon = fs::canonicalize(&config.destination_root)
+        .map(clean_path)
+        .unwrap_or_else(|_| clean_path(config.destination_root.clone()));
+
+    let mut push_file = |candidate: PathBuf| {
+        let Ok(canon) = fs::canonicalize(&candidate).map(clean_path) else {
+            return;
+        };
+        if !canon.is_file() {
+            return;
+        }
+        let key = normalized_path_key(&canon);
+        if seen_files.insert(key) {
+            if let Some(parent) = canon.parent()
+                && parent != dest_root_canon
+            {
+                seen_dirs.insert(normalized_path_key(parent));
+            }
+            files.push(canon);
+        }
+    };
+
+    for app_dir in [config.not_sure_dir(), config.duplicates_dir()] {
+        if !app_dir.is_dir() {
+            continue;
+        }
+        let mut dir_files = Vec::new();
+        let mut _dirs = 0usize;
+        collect_files_recursive(&app_dir, &mut dir_files, &mut _dirs)?;
+        for f in dir_files {
+            push_file(f);
+        }
+    }
+
+    for entry in &history.entries {
+        if entry.undone || entry.status == ActionStatus::DryRun {
+            continue;
+        }
+        if !entry.destination_path.is_file() {
+            continue;
+        }
+        if ensure_within_root(&config.destination_root, &entry.destination_path).is_ok() {
+            push_file(entry.destination_path.clone());
+        }
+    }
+
+    Ok((files, seen_dirs.len()))
+}
+
+pub fn inspect_reverse_all(
+    downloads_dir: &Path,
+    config: &AppConfig,
+    history: &HistoryStore,
+) -> AppResult<ReverseAllInfo> {
     if !config.destination_root.exists() {
         return Ok(ReverseAllInfo {
             file_count: 0,
@@ -1531,9 +1622,7 @@ pub fn inspect_reverse_all(downloads_dir: &Path, config: &AppConfig) -> AppResul
                 .into_owned(),
         });
     }
-    let mut files = Vec::new();
-    let mut folder_count = 0usize;
-    collect_files_recursive(&config.destination_root, &mut files, &mut folder_count)?;
+    let (files, folder_count) = collect_restorable_files(config, history)?;
     Ok(ReverseAllInfo {
         file_count: files.len(),
         folder_count,
@@ -1562,9 +1651,7 @@ pub fn reverse_all_moves_to_downloads(
             removed_folder: false,
         });
     }
-    let mut files = Vec::new();
-    let mut _dirs = 0usize;
-    collect_files_recursive(&config.destination_root, &mut files, &mut _dirs)?;
+    let (files, _folder_count) = collect_restorable_files(config, history)?;
     let (moved, errors) = move_files_back(
         files,
         None,
@@ -2210,7 +2297,7 @@ mod tests {
         assert_eq!(fs::read(downloads.join("syllabus (1).pdf")).unwrap(), b"syl");
         assert!(downloads.join("Week1").join("quiz.pdf").exists());
 
-        let rev_info = inspect_reverse_all(&downloads, &cfg).unwrap();
+        let rev_info = inspect_reverse_all(&downloads, &cfg, &history).unwrap();
         assert_eq!(rev_info.file_count, 1);
 
         let rev = reverse_all_moves_to_downloads(&downloads, &cfg, &mut index, &mut history).unwrap();
@@ -2252,6 +2339,48 @@ mod tests {
         assert!(rev.errors.is_empty());
         assert!(shot.exists());
         assert!(downloads.join("IT-301_notes.pdf").exists());
+    }
+
+    #[test]
+    fn reverse_all_skips_unrelated_files_outside_app_folders() {
+        let (_tmp, downloads, cfg) = setup_env();
+        cfg.ensure_system_dirs().unwrap();
+        let personal = cfg.destination_root.join("personal.txt");
+        let taxes_dir = cfg.destination_root.join("Taxes");
+        fs::create_dir_all(&taxes_dir).unwrap();
+        let tax_file = taxes_dir.join("2025.pdf");
+        fs::write(&personal, b"personal").unwrap();
+        fs::write(&tax_file, b"taxes").unwrap();
+        fs::write(cfg.not_sure_dir().join("mystery.txt"), b"mys").unwrap();
+        fs::write(cfg.duplicates_dir().join("dup.pdf"), b"dup").unwrap();
+
+        let src_note = downloads.join("IT-301_notes.pdf");
+        fs::write(&src_note, b"notes").unwrap();
+        let mut index = HashIndex::default();
+        let mut history = HistoryStore::default();
+        let moved = process_file(&src_note, &cfg, &mut index, &mut history, None)
+            .unwrap()
+            .unwrap();
+        assert!(moved.destination_path.exists());
+
+        let rev_info = inspect_reverse_all(&downloads, &cfg, &history).unwrap();
+        assert_eq!(rev_info.file_count, 3);
+
+        let rev = reverse_all_moves_to_downloads(&downloads, &cfg, &mut index, &mut history).unwrap();
+        assert_eq!(rev.moved, 3);
+        assert!(rev.errors.is_empty());
+        assert!(personal.exists());
+        assert!(tax_file.exists());
+        assert!(src_note.exists());
+        assert!(downloads.join("mystery.txt").exists());
+        assert!(downloads.join("dup.pdf").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fixed_local_drive_rejects_unc_and_accepts_local_repo() {
+        assert!(!is_fixed_local_drive(Path::new(r"\\server\share\lib")));
+        assert!(is_fixed_local_drive(Path::new(env!("CARGO_MANIFEST_DIR"))));
     }
 
     #[test]
