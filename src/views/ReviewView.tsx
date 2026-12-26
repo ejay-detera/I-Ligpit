@@ -169,7 +169,7 @@ export function ReviewView({
   const [groupSelected, setGroupSelected] = useState<Record<string, boolean>>({});
   const [groupExpanded, setGroupExpanded] = useState<Record<string, boolean>>({});
   const [groupError, setGroupError] = useState<Record<string, string>>({});
-  const [rememberGroupKeyword, setRememberGroupKeyword] = useState(false);
+  const [rememberByGroup, setRememberByGroup] = useState<Record<string, boolean>>({});
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const groupInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -205,6 +205,11 @@ export function ReviewView({
       return next;
     });
     setGroupChoice((prev) => {
+      const next = { ...prev };
+      delete next[groupKey];
+      return next;
+    });
+    setRememberByGroup((prev) => {
       const next = { ...prev };
       delete next[groupKey];
       return next;
@@ -274,13 +279,13 @@ export function ReviewView({
         targetName: rawTarget,
         entries: targets,
         learnKeyword: group.keyword,
-        saveRule: Boolean(rememberGroupKeyword && group.keyword),
+        saveRule: Boolean(rememberByGroup[group.key] && group.keyword),
         sourceKey: group.key,
         onSuccess: () => clearGroupMoved(group.key, targets),
       });
       return;
     }
-    const learnKw = rememberGroupKeyword && group.keyword ? group.keyword : null;
+    const learnKw = rememberByGroup[group.key] && group.keyword ? group.keyword : null;
     await executeGroupMove(group.key, targets, existing, learnKw);
   }
 
@@ -519,18 +524,35 @@ export function ReviewView({
                     ))}
                   </div>
 
-                  {hiddenCount > 0 && (
+                  {(hiddenCount > 0 || group.keyword) && (
                     <div className="review-group-footer">
-                      <button
-                        type="button"
-                        className="btn btn-quiet btn-sm"
-                        onClick={() =>
-                          setGroupExpanded((prev) => ({ ...prev, [group.key]: true }))
-                        }
-                      >
-                        <IconPlus />
-                        <span>Show {hiddenCount} more files</span>
-                      </button>
+                      {hiddenCount > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-quiet btn-sm"
+                          onClick={() =>
+                            setGroupExpanded((prev) => ({ ...prev, [group.key]: true }))
+                          }
+                        >
+                          <IconPlus />
+                          <span>Show {hiddenCount} more files</span>
+                        </button>
+                      )}
+                      {group.keyword && (
+                        <label className="learn-check">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(rememberByGroup[group.key])}
+                            onChange={(e) =>
+                              setRememberByGroup((prev) => ({
+                                ...prev,
+                                [group.key]: e.target.checked,
+                              }))
+                            }
+                          />
+                          <span>Remember "{group.keyword}" as a rule</span>
+                        </label>
+                      )}
                     </div>
                   )}
                 </article>
@@ -538,16 +560,6 @@ export function ReviewView({
             })}
           </div>
 
-          <div className="review-bottom-bar">
-            <label className="learn-check">
-              <input
-                type="checkbox"
-                checked={rememberGroupKeyword}
-                onChange={(e) => setRememberGroupKeyword(e.target.checked)}
-              />
-              <span>Remember the keyword as a rule when I move a group</span>
-            </label>
-          </div>
           <PaginationBar
             standalone
             page={reviewGroupSlice.page}

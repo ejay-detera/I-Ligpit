@@ -119,16 +119,48 @@ impl HashIndex {
 
     pub fn find_existing_original(&mut self, hash: &str, candidate: &Path) -> Option<PathBuf> {
         let candidate_key = normalized_path_key(candidate);
-        let paths = self.entries.get_mut(hash)?;
-        paths.retain(|p| p.exists());
-        if paths.is_empty() {
-            self.entries.remove(hash);
-            return None;
+        let mut stale_paths = Vec::new();
+        let mut rehashed_updates = Vec::new();
+        let mut matched = None;
+
+        if let Some(paths) = self.entries.get(hash) {
+            for p in paths {
+                if !p.is_file() {
+                    stale_paths.push(p.clone());
+                    continue;
+                }
+                if normalized_path_key(p) == candidate_key {
+                    continue;
+                }
+                match sha256_file_bounded(p, MAX_HASH_BYTES) {
+                    Ok(Some(actual)) if actual == hash => {
+                        matched = Some(p.clone());
+                        break;
+                    }
+                    Ok(Some(actual)) => {
+                        stale_paths.push(p.clone());
+                        rehashed_updates.push((actual, p.clone()));
+                    }
+                    Ok(None) | Err(_) => {}
+                }
+            }
         }
-        paths
-            .iter()
-            .find(|p| normalized_path_key(p) != candidate_key)
-            .cloned()
+
+        if !stale_paths.is_empty()
+            && let Some(paths) = self.entries.get_mut(hash)
+        {
+            let stale_keys: std::collections::HashSet<String> =
+                stale_paths.iter().map(|p| normalized_path_key(p)).collect();
+            paths.retain(|p| !stale_keys.contains(&normalized_path_key(p)));
+            if paths.is_empty() {
+                self.entries.remove(hash);
+            }
+        }
+        for (new_hash, p) in rehashed_updates {
+            self.record(new_hash, p);
+        }
+
+        matched
     }
 
     pub fn record(&mut self, hash: String, path: PathBuf) {
@@ -199,6 +231,22 @@ mod tests {
 
         fs::remove_file(&original).unwrap();
         assert_eq!(index.find_existing_original(&h2, &duplicate), None);
+    }
+
+    #[test]
+    fn rehashes_original_before_flagging_duplicate() {
+        let tmp = tempdir().unwrap();
+        let original = tmp.path().join("notes.pdf");
+        let incoming = tmp.path().join("notes-new.pdf");
+        fs::write(&original, b"original version").unwrap();
+        fs::write(&incoming, b"original version").unwrap();
+
+        let old_hash = sha256_file(&original).unwrap();
+        let mut index = HashIndex::default();
+        index.record(old_hash.clone(), original.clone());
+
+        fs::write(&original, b"edited after sorting").unwrap();
+        assert_eq!(index.find_existing_original(&old_hash, &incoming), None);
     }
 
     #[test]

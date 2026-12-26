@@ -47,7 +47,7 @@ use tauri_plugin_opener::OpenerExt;
 
 const GLOBAL_SHORTCUT_LABEL: &str = "Alt+Shift+S";
 const MAX_SCAN_BATCH: usize = 50;
-const SCAN_CHECKPOINT_EVERY: usize = 5;
+const SCAN_BROADCAST_EVERY: usize = 4;
 const HEAVY_PACE_MS: u64 = 45;
 static NEXT_SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -1065,13 +1065,13 @@ fn start_background_scan(
                                     dirty = true;
                                     since_checkpoint += 1;
                                     emitted_entry = Some(entry);
-                                    if since_checkpoint >= SCAN_CHECKPOINT_EVERY {
-                                        if let Err(err) = guard.persist_runtime() {
-                                            let _ = app_handle.emit("iligpit://error", err);
-                                        } else {
-                                            dirty = false;
-                                            since_checkpoint = 0;
-                                        }
+                                    if let Err(err) = guard.persist_runtime() {
+                                        let _ = app_handle.emit("iligpit://error", err);
+                                    } else {
+                                        dirty = false;
+                                    }
+                                    if since_checkpoint >= SCAN_BROADCAST_EVERY {
+                                        since_checkpoint = 0;
                                         if let Ok(snap) = guard.snapshot(&app_handle) {
                                             checkpoint_out =
                                                 Some((snap, guard.mascot_ui_state()));
@@ -2199,6 +2199,7 @@ fn assign_duplicate_file(
 fn delete_duplicate_file(
     entry_id: Option<String>,
     file_name: String,
+    force: Option<bool>,
     window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, ManagedState>,
@@ -2215,6 +2216,7 @@ fn delete_duplicate_file(
         mover::delete_duplicate_file(
             entry_id.as_deref(),
             &file_name,
+            force.unwrap_or(false),
             config,
             hash_index,
             history,
@@ -2652,7 +2654,10 @@ fn should_skip_undone_for_watcher(
 ) -> bool {
     let target_key = normalized_path_key(path);
     history.entries.iter().any(|entry| {
-        if !entry.undone || normalized_path_key(&entry.source_path) != target_key {
+        if !entry.undone
+            || entry.reason.ends_with("moved to Recycle Bin")
+            || normalized_path_key(&entry.source_path) != target_key
+        {
             return false;
         }
         match (entry.sha256.is_empty(), file_hash) {
@@ -3907,6 +3912,33 @@ mod tests {
             Path::new(r"C:\Users\demo\Downloads\video.mp4"),
             Some("abc"),
             Some(9_000),
+        ));
+    }
+
+    #[test]
+    fn watcher_does_not_skip_files_from_recycled_folder() {
+        let mut store = HistoryStore::default();
+        store.push(HistoryEntry {
+            id: "evt-recycled".into(),
+            timestamp_ms: 1000,
+            file_name: "notes.pdf".into(),
+            source_path: PathBuf::from(r"C:\Users\demo\Downloads\notes.pdf"),
+            destination_path: PathBuf::from(r"C:\Users\demo\Library\Math\notes.pdf"),
+            sha256: "samehash".into(),
+            status: ActionStatus::Undone,
+            reason: "folder 'Math' moved to Recycle Bin".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: true,
+            user_dropped: false,
+            from_disk: false,
+            suggested_folders: Vec::new(),
+        });
+        assert!(!should_skip_undone_for_watcher(
+            &store,
+            Path::new(r"C:\Users\demo\Downloads\notes.pdf"),
+            Some("samehash"),
+            Some(1500),
         ));
     }
 }

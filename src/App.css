@@ -1504,6 +1504,11 @@ input[type="checkbox"]:disabled {
 }
 
 .review-group-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
   padding: 8px 14px;
   border-top: 1px solid var(--border);
   background: var(--bg-inset);

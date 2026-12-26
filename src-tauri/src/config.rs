@@ -216,7 +216,7 @@ fn paths_overlap(a: &Path, b: &Path) -> bool {
     ka == kb || ka.starts_with(&format!("{kb}\\")) || kb.starts_with(&format!("{ka}\\"))
 }
 
-fn has_git_ancestor(dir: &Path) -> bool {
+pub(crate) fn has_git_ancestor(dir: &Path) -> bool {
     dir.ancestors().any(|ancestor| ancestor.join(".git").exists())
 }
 
