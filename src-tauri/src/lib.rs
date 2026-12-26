@@ -30,7 +30,7 @@ use mover::{filter_dropped_paths, prepare_drop_batch};
 use notify::RecommendedWatcher;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -2634,6 +2634,35 @@ impl RetryQueue {
     }
 }
 
+fn file_modified_ms(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
+}
+
+fn should_skip_undone_for_watcher(
+    history: &HistoryStore,
+    path: &Path,
+    file_hash: Option<&str>,
+    modified_ms: Option<u64>,
+) -> bool {
+    let target_key = normalized_path_key(path);
+    history.entries.iter().any(|entry| {
+        if !entry.undone || normalized_path_key(&entry.source_path) != target_key {
+            return false;
+        }
+        match (entry.sha256.is_empty(), file_hash) {
+            (false, Some(hash)) => entry.sha256 == hash,
+            (true, None) => modified_ms.is_some_and(|mtime| mtime <= entry.timestamp_ms),
+            _ => false,
+        }
+    })
+}
+
 fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
     thread::spawn(move || {
         set_below_normal_thread_priority();
@@ -2722,6 +2751,29 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                     continue;
                 }
             };
+            let modified_ms = if hash_opt.is_none() {
+                file_modified_ms(&path)
+            } else {
+                None
+            };
+            let skip_undone = {
+                let managed = app.state::<ManagedState>();
+                managed
+                    .0
+                    .lock()
+                    .ok()
+                    .is_some_and(|g| {
+                        should_skip_undone_for_watcher(
+                            &g.history,
+                            &path,
+                            hash_opt.as_deref(),
+                            modified_ms,
+                        )
+                    })
+            };
+            if skip_undone {
+                continue;
+            }
             let needs_content = classifier::needs_content_extraction(&path, &rules);
             let is_known_dup = if let Some(ref h) = hash_opt {
                 let managed = app.state::<ManagedState>();
@@ -2749,7 +2801,14 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                     );
                     continue;
                 };
-                if guard.config.paused {
+                if guard.config.paused
+                    || should_skip_undone_for_watcher(
+                        &guard.history,
+                        &path,
+                        hash_opt.as_deref(),
+                        modified_ms,
+                    )
+                {
                     continue;
                 }
                 let CoreState {
@@ -3786,6 +3845,80 @@ mod tests {
         assert!(!dir_is_still_watched(
             std::path::Path::new(r"C:\Users\demo\Desktop\notes.pdf"),
             &watched
+        ));
+    }
+
+    #[test]
+    fn watcher_skips_undone_file_and_processes_changed_or_newer_replacement() {
+        let mut store = HistoryStore::default();
+        store.push(HistoryEntry {
+            id: "evt-undone-hashed".into(),
+            timestamp_ms: 5_000,
+            file_name: "notes.pdf".into(),
+            source_path: PathBuf::from(r"C:\Users\demo\Downloads\notes.pdf"),
+            destination_path: PathBuf::from(r"C:\Users\demo\Library\School\notes.pdf"),
+            sha256: "deadbeef".into(),
+            status: ActionStatus::Undone,
+            reason: "matched".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: true,
+            user_dropped: false,
+            from_disk: false,
+            suggested_folders: Vec::new(),
+        });
+        store.push(HistoryEntry {
+            id: "evt-undone-large".into(),
+            timestamp_ms: 10_000,
+            file_name: "video.mp4".into(),
+            source_path: PathBuf::from(r"C:\Users\demo\Downloads\video.mp4"),
+            destination_path: PathBuf::from(r"C:\Users\demo\Library\Not sure\video.mp4"),
+            sha256: String::new(),
+            status: ActionStatus::Undone,
+            reason: "no rule".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: true,
+            user_dropped: false,
+            from_disk: false,
+            suggested_folders: Vec::new(),
+        });
+
+        assert!(should_skip_undone_for_watcher(
+            &store,
+            Path::new(r"c:\users\demo\downloads\notes.pdf"),
+            Some("deadbeef"),
+            None,
+        ));
+        assert!(!should_skip_undone_for_watcher(
+            &store,
+            Path::new(r"C:\Users\demo\Downloads\notes.pdf"),
+            Some("cafebabe"),
+            None,
+        ));
+        assert!(!should_skip_undone_for_watcher(
+            &store,
+            Path::new(r"C:\Users\demo\Downloads\notes.pdf"),
+            None,
+            Some(4_000),
+        ));
+        assert!(should_skip_undone_for_watcher(
+            &store,
+            Path::new(r"C:\Users\demo\Downloads\video.mp4"),
+            None,
+            Some(10_000),
+        ));
+        assert!(!should_skip_undone_for_watcher(
+            &store,
+            Path::new(r"C:\Users\demo\Downloads\video.mp4"),
+            None,
+            Some(10_001),
+        ));
+        assert!(!should_skip_undone_for_watcher(
+            &store,
+            Path::new(r"C:\Users\demo\Downloads\video.mp4"),
+            Some("abc"),
+            Some(9_000),
         ));
     }
 }

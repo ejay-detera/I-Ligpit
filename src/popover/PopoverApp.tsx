@@ -133,8 +133,7 @@ export default function PopoverApp() {
   async function triggerScan() {
     setError(null);
     try {
-      const progress = await invoke<ScanProgress>("scan_now");
-      setScanProgress(progress);
+      await invoke<ScanProgress>("scan_now");
     } catch (err) {
       setError(formatIpcError(err));
     }

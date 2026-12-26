@@ -488,6 +488,21 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
     try {
       const page = app.mainPage;
       const origContent = makeMinimalPdf("Stale duplicate test lecture handout");
+      // 10 empty-folder scans must never stick on "Scanning..."
+      for (let i = 1; i <= 10; i++) {
+        await page.getByRole("button", { name: "Scan now" }).click();
+        await expect(page.locator("#scan-modal-title")).toContainText(/Scan finished/i, { timeout: 10_000 });
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled({ timeout: 5_000 });
+      }
+      // 10 rapid one-file scans must never stick on "Scanning..."
+      for (let i = 1; i <= 10; i++) {
+        fs.writeFileSync(path.join(QA_WATCHED, `fast_one_${i}.pdf`), makeMinimalPdf(`Fast lecture ${i}`));
+        await page.getByRole("button", { name: "Scan now" }).click();
+        await expect(page.locator("#scan-modal-title")).toContainText(/Scan finished/i, { timeout: 10_000 });
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled({ timeout: 5_000 });
+      }
       fs.writeFileSync(path.join(QA_WATCHED, "stale_orig.pdf"), origContent);
 
       // Scan once -> moves to School/stale_orig.pdf and hashes it
@@ -613,7 +628,7 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       expect(fs.readFileSync(path.join(QA_WATCHED, "same_name.pdf")).equals(v1)).toBe(true);
 
       await rows.nth(0).getByRole("button", { name: "Undo" }).click();
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(5_000);
       const doubleUndoToast = await page.locator(".toast").allInnerTexts();
       console.log(`[QA CHECK] Same-name double undo toasts = ${JSON.stringify(doubleUndoToast)}`);
       await shot(page, "29-same-name-double-undo");
@@ -623,12 +638,10 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
         && fs.readFileSync(path.join(QA_LIBRARY, "School", "same_name.pdf")).equals(v1);
       const v2InSchool = fs.existsSync(path.join(QA_LIBRARY, "School", "same_name (1).pdf"))
         && fs.readFileSync(path.join(QA_LIBRARY, "School", "same_name (1).pdf")).equals(v2);
-      const v2InWatchedRenamed = fs.existsSync(path.join(QA_WATCHED, "same_name (1).pdf"))
-        && fs.readFileSync(path.join(QA_WATCHED, "same_name (1).pdf")).equals(v2);
-      console.log(`[QA CHECK] After double undo: v1InWatched=${v1StillInWatched}, v1ReSortedToSchool=${v1ReSortedToSchool}, v2InSchool=${v2InSchool}, v2InWatchedRenamed=${v2InWatchedRenamed}`);
-      expect.soft(v1StillInWatched, "Undo must keep v1 in watched (live watcher must not re-sort undone file)").toBe(true);
-      expect.soft(v1StillInWatched || v1ReSortedToSchool, "First file v1 must not be overwritten/lost").toBe(true);
-      expect.soft(v2InSchool || v2InWatchedRenamed, "Second file v2 must remain intact somewhere").toBe(true);
+      console.log(`[QA CHECK] After double undo + 5s: v1InWatched=${v1StillInWatched}, v1ReSortedToSchool=${v1ReSortedToSchool}, v2InSchool=${v2InSchool}`);
+      expect(v1StillInWatched, "Undo must keep v1 in watched after 5s (watcher must not re-sort undone file)").toBe(true);
+      expect(v1ReSortedToSchool, "v1 must not be re-sorted back into School").toBe(false);
+      expect(v2InSchool, "Second file v2 must remain intact in School (refuses silent overwrite)").toBe(true);
       await page.locator("#activity-search").fill("");
       await dismissToasts(page);
 
