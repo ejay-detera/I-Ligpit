@@ -183,7 +183,11 @@ pub fn filter_dropped_paths(paths: &[PathBuf], config: &AppConfig) -> (Vec<PathB
             summary.skipped_folders += 1;
             continue;
         }
-        if !path.is_file() || should_ignore_file(path) || is_protected_system_path(path) {
+        if !path.is_file()
+            || should_ignore_file(path)
+            || is_protected_system_path(path)
+            || crate::config::has_git_ancestor(path)
+        {
             summary.skipped_invalid += 1;
             continue;
         }
@@ -191,7 +195,7 @@ pub fn filter_dropped_paths(paths: &[PathBuf], config: &AppConfig) -> (Vec<PathB
             summary.skipped_invalid += 1;
             continue;
         };
-        if is_protected_system_path(&src_canon) {
+        if is_protected_system_path(&src_canon) || crate::config::has_git_ancestor(&src_canon) {
             summary.skipped_invalid += 1;
             continue;
         }
@@ -579,6 +583,11 @@ where
         );
         if is_protected_system_path(&canon) {
             return Err(AppError::path_escape(&canon));
+        }
+        if crate::config::has_git_ancestor(&canon) {
+            return Err(AppError::InvalidFolderName(
+                "Cannot sort files inside a git repository".to_string(),
+            ));
         }
         canon
     } else {
@@ -1084,6 +1093,7 @@ pub fn send_to_recycle_bin(_path: &Path) -> AppResult<()> {
 pub fn delete_duplicate_file(
     entry_id: Option<&str>,
     file_name: &str,
+    force: bool,
     config: &AppConfig,
     hash_index: &mut HashIndex,
     history: &mut HistoryStore,
@@ -1091,6 +1101,7 @@ pub fn delete_duplicate_file(
     delete_duplicate_file_with(
         entry_id,
         file_name,
+        force,
         config,
         hash_index,
         history,
@@ -1101,6 +1112,7 @@ pub fn delete_duplicate_file(
 pub fn delete_duplicate_file_with<F>(
     entry_id: Option<&str>,
     file_name: &str,
+    force: bool,
     config: &AppConfig,
     hash_index: &mut HashIndex,
     history: &mut HistoryStore,
@@ -1121,7 +1133,7 @@ where
     );
 
     let tracked_id = entry_id.filter(|id| !id.starts_with("disk-dup-"));
-    let (candidate, matched_id, matched_hash) = if let Some(id) = tracked_id
+    let (candidate, matched_id, matched_hash, duplicate_of) = if let Some(id) = tracked_id
         && let Ok(entry) = history.find_mut(id).map(|e| e.clone())
     {
         if entry.status != ActionStatus::Duplicate || entry.undone {
@@ -1137,10 +1149,11 @@ where
             } else {
                 Some(entry.sha256)
             },
+            entry.duplicate_of,
         )
     } else {
         let safe_name = validate_single_file_name(file_name)?;
-        (dup_root.join(safe_name), None, None)
+        (dup_root.join(safe_name), None, None, None)
     };
 
     if !candidate.is_file() {
@@ -1152,6 +1165,16 @@ where
     let safe_target = ensure_within_root(&dup_root, &candidate)?;
     if safe_target == dup_root_canon {
         return Err(AppError::path_escape(&candidate));
+    }
+
+    if !force
+        && let Some(ref orig) = duplicate_of
+        && !orig.is_file()
+    {
+        return Err(AppError::UndoConflict(format!(
+            "Original file is missing at {}. Recycle this copy anyway?",
+            orig.display()
+        )));
     }
 
     recycle_fn(&safe_target)?;
@@ -1533,7 +1556,7 @@ pub fn restore_and_delete_subject_folder(
         files,
         Some(&target),
         downloads_dir,
-        false,
+        true,
         config,
         hash_index,
         history,
@@ -2198,6 +2221,7 @@ mod tests {
             delete_duplicate_file_with(
                 None,
                 "../Downloads/precious.pdf",
+                false,
                 &cfg,
                 &mut index,
                 &mut history,
@@ -2237,13 +2261,14 @@ mod tests {
 
         let mut index = HashIndex::default();
         let mut history = HistoryStore::default();
+        let syllabus_hash = crate::duplicates::sha256_file(&math.join("syllabus.pdf")).unwrap();
         let tracked_math = HistoryEntry {
             id: "evt-math-1".into(),
             timestamp_ms: 1,
             file_name: "syllabus.pdf".into(),
             source_path: downloads.join("syllabus.pdf"),
             destination_path: math.join("syllabus.pdf"),
-            sha256: "hash-math".into(),
+            sha256: syllabus_hash.clone(),
             status: ActionStatus::Moved,
             reason: "matched".into(),
             rule_id: None,
@@ -2253,7 +2278,7 @@ mod tests {
             from_disk: false,
             suggested_folders: Vec::new(),
         };
-        index.record("hash-math".into(), math.join("syllabus.pdf"));
+        index.record(syllabus_hash.clone(), math.join("syllabus.pdf"));
         history.push(tracked_math);
 
         assert!(
@@ -2264,7 +2289,7 @@ mod tests {
         );
         assert!(!history.entries[0].undone);
         assert_eq!(
-            index.find_existing_original("hash-math", &downloads.join("other.pdf")),
+            index.find_existing_original(&syllabus_hash, &downloads.join("other.pdf")),
             Some(math.join("syllabus.pdf"))
         );
 
@@ -2279,7 +2304,7 @@ mod tests {
         assert!(history.entries[0].undone);
         assert_eq!(history.entries[0].status, ActionStatus::Undone);
         assert_eq!(
-            index.find_existing_original("hash-math", &downloads.join("other.pdf")),
+            index.find_existing_original(&syllabus_hash, &downloads.join("other.pdf")),
             None
         );
         assert!(
@@ -2384,6 +2409,44 @@ mod tests {
     }
 
     #[test]
+    fn restore_and_delete_restores_to_recorded_source_and_drop_rejects_git_repo() {
+        let (tmp, downloads, mut cfg) = setup_env();
+        let screenshots = tmp.path().join("Screenshots");
+        let repo = tmp.path().join("MyRepo");
+        fs::create_dir_all(&screenshots).unwrap();
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let repo_file = repo.join("README.md");
+        fs::write(&repo_file, b"repo readme").unwrap();
+        cfg.add_watched_dir(&screenshots).unwrap();
+
+        let (accepted, summary) = filter_dropped_paths(std::slice::from_ref(&repo_file), &cfg);
+        assert!(accepted.is_empty(), "drop inside git repo must be refused");
+        assert_eq!(summary.skipped_invalid, 1);
+
+        let shot = screenshots.join("Screenshot 2026-12-26.png");
+        fs::write(&shot, b"png bytes").unwrap();
+        let mut index = HashIndex::default();
+        let mut history = HistoryStore::default();
+        let moved = process_file(&shot, &cfg, &mut index, &mut history, None)
+            .unwrap()
+            .unwrap();
+        assert!(moved.destination_path.exists());
+        let folder = moved
+            .destination_path
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let res = restore_and_delete_subject_folder(&folder, &downloads, &cfg, &mut index, &mut history)
+            .unwrap();
+        assert_eq!(res.moved, 1);
+        assert!(shot.exists(), "should restore back to Screenshots, not Downloads");
+        assert!(!downloads.join("Screenshot 2026-12-26.png").exists());
+    }
+
+    #[test]
     fn duplicate_recycle_delete_removes_tracked_duplicate() {
         let (_tmp, _downloads, cfg) = setup_env();
         cfg.ensure_system_dirs().unwrap();
@@ -2395,6 +2458,7 @@ mod tests {
         let deleted = delete_duplicate_file_with(
             None,
             "dup_b.pdf",
+            false,
             &cfg,
             &mut index,
             &mut history,
@@ -2404,6 +2468,58 @@ mod tests {
         )
         .unwrap();
         assert_eq!(deleted.file_name().unwrap(), "dup_b.pdf");
+        assert!(!dup_b.exists());
+    }
+
+    #[test]
+    fn delete_duplicate_warns_when_original_is_missing_unless_forced() {
+        let (_tmp, downloads, cfg) = setup_env();
+        cfg.ensure_system_dirs().unwrap();
+        let missing_orig = cfg.destination_root.join("School").join("orig.pdf");
+        let dup_b = cfg.duplicates_dir().join("orig_copy.pdf");
+        fs::write(&dup_b, b"copy").unwrap();
+        let mut index = HashIndex::default();
+        let mut history = HistoryStore::default();
+        history.push(HistoryEntry {
+            id: "dup-missing-orig".into(),
+            timestamp_ms: 1,
+            file_name: "orig_copy.pdf".into(),
+            source_path: downloads.join("orig_copy.pdf"),
+            destination_path: dup_b.clone(),
+            sha256: "abc".into(),
+            status: ActionStatus::Duplicate,
+            reason: "dup".into(),
+            rule_id: None,
+            duplicate_of: Some(missing_orig),
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            suggested_folders: Vec::new(),
+        });
+
+        let err = delete_duplicate_file_with(
+            Some("dup-missing-orig"),
+            "orig_copy.pdf",
+            false,
+            &cfg,
+            &mut index,
+            &mut history,
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Original file is missing"));
+        assert!(dup_b.exists());
+
+        delete_duplicate_file_with(
+            Some("dup-missing-orig"),
+            "orig_copy.pdf",
+            true,
+            &cfg,
+            &mut index,
+            &mut history,
+            |p| fs::remove_file(p).map_err(|e| AppError::io("mock recycle", e)),
+        )
+        .unwrap();
         assert!(!dup_b.exists());
     }
 

@@ -46,6 +46,7 @@ export function DuplicatesView({
   const [dupChoice, setDupChoice] = useState<Record<string, string>>({});
   const [dupError, setDupError] = useState<Record<string, string>>({});
   const [dupConfirmDeleteId, setDupConfirmDeleteId] = useState<string | null>(null);
+  const [dupMissingOrigId, setDupMissingOrigId] = useState<string | null>(null);
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const filteredDuplicates = useMemo(
@@ -127,7 +128,7 @@ export function DuplicatesView({
     await executeAssignDuplicate(entry, existing);
   }
 
-  async function handleDeleteDuplicate(entry: HistoryEntry) {
+  async function handleDeleteDuplicate(entry: HistoryEntry, force = false) {
     setDupError((prev) => {
       const next = { ...prev };
       delete next[entry.id];
@@ -138,12 +139,18 @@ export function DuplicatesView({
       const snap = await invoke<AppSnapshot>("delete_duplicate_file", {
         entryId: entry.from_disk ? null : entry.id,
         fileName: entry.file_name,
+        force,
       });
       setSnapshot(snap);
       setDupConfirmDeleteId(null);
+      setDupMissingOrigId(null);
       setInfoNotice(`Moved "${entry.file_name}" to Windows Recycle Bin.`);
     } catch (err) {
-      setDupError((prev) => ({ ...prev, [entry.id]: formatIpcError(err) }));
+      const msg = formatIpcError(err);
+      setDupError((prev) => ({ ...prev, [entry.id]: msg }));
+      if (msg.includes("Original file is missing")) {
+        setDupMissingOrigId(entry.id);
+      }
     } finally {
       setBusyId(null);
     }
@@ -232,6 +239,15 @@ export function DuplicatesView({
                       >
                         Show
                       </button>
+                      {entry.duplicate_of && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-quiet"
+                          onClick={() => void onReveal(entry.duplicate_of!)}
+                        >
+                          Show original
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn btn-sm btn-quiet"
@@ -259,15 +275,20 @@ export function DuplicatesView({
                             type="button"
                             className="btn btn-sm btn-danger-solid"
                             disabled={busyId === entry.id}
-                            onClick={() => void handleDeleteDuplicate(entry)}
+                            onClick={() =>
+                              void handleDeleteDuplicate(entry, dupMissingOrigId === entry.id)
+                            }
                           >
-                            Confirm
+                            {dupMissingOrigId === entry.id ? "Recycle anyway" : "Confirm"}
                           </button>
                           <button
                             type="button"
                             className="btn btn-sm"
                             disabled={busyId === entry.id}
-                            onClick={() => setDupConfirmDeleteId(null)}
+                            onClick={() => {
+                              setDupConfirmDeleteId(null);
+                              setDupMissingOrigId(null);
+                            }}
                           >
                             Cancel
                           </button>
