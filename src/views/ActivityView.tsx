@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { IconFolder, IconSearch, IconUndo } from "../components/Icons";
+import { IconFolder, IconInfo, IconSearch, IconUndo } from "../components/Icons";
 import {
   AppSnapshot,
   BatchAssignResult,
@@ -21,6 +21,7 @@ import {
   pickTopKeyword,
   RuleDraft,
   suggestTopicOrCourseKeyword,
+  undoneDestinationInfo,
 } from "./viewUtils";
 
 type ActivityFilter = "all" | "needs_review" | "sorted";
@@ -429,7 +430,7 @@ export function ActivityView({
         </div>
       </div>
 
-      <section className="panel" data-tour="activity" aria-label="Activity history">
+      <section className="panel panel-activity" data-tour="activity" aria-label="Activity history">
         {filteredActivity.length === 0 ? (
           <div className="empty-state">
             <IconFolder />
@@ -521,11 +522,25 @@ export function ActivityView({
                             Preview: {folderLabel}
                           </span>
                         )}
-                        {(entry.undone || entry.status === "undone") && (
-                          <span className="activity-dest is-undone" title={entry.reason}>
-                            Undone
-                          </span>
-                        )}
+                        {(entry.undone || entry.status === "undone") && (() => {
+                          const info = undoneDestinationInfo(entry.source_path, watchedDirsList);
+                          return (
+                            <span className="activity-dest is-undone">
+                              <span>Back in {info.folderName}</span>
+                              <span
+                                className="info-tip-wrap"
+                                tabIndex={0}
+                                role="note"
+                                aria-label={info.tooltip}
+                              >
+                                <IconInfo className="info-tip-icon" />
+                                <span className="info-tip" role="tooltip">
+                                  {info.tooltip}
+                                </span>
+                              </span>
+                            </span>
+                          );
+                        })()}
                         <span className="activity-time">{formatTime(entry.timestamp_ms)}</span>
                         <div className="activity-actions">
                           {entry.status !== "dry_run" && (

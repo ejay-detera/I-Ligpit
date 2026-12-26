@@ -283,6 +283,36 @@ export function baseName(fullPath: string): string {
   return slash >= 0 ? norm.slice(slash + 1) : norm;
 }
 
+export interface UndoneDestinationInfo {
+  folderName: string;
+  isWatched: boolean;
+  tooltip: string;
+}
+
+export function undoneDestinationInfo(
+  sourcePath: string,
+  watchedDirs: string[],
+): UndoneDestinationInfo {
+  const norm = sourcePath.replace(/\//g, "\\").replace(/\\+$/, "");
+  const slash = norm.lastIndexOf("\\");
+  const parentDir = slash > 0 ? norm.slice(0, slash) : "";
+  const folderName = parentDir ? baseName(parentDir) || "original folder" : "original folder";
+  const parentLower = parentDir.toLowerCase();
+  const isWatched =
+    parentLower.length > 0 &&
+    watchedDirs.some((dir) => {
+      const wLower = dir.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+      return (
+        wLower.length > 0 &&
+        (parentLower === wLower || parentLower.startsWith(`${wLower}\\`))
+      );
+    });
+  const tooltip = isWatched
+    ? `This went back to ${folderName}. Press Scan now to sort it again.`
+    : `This went back to ${folderName}. Drop it on Iggy to sort it again.`;
+  return { folderName, isWatched, tooltip };
+}
+
 export function renderPathWithBreaks(fullPath: string): React.ReactNode {
   const parts = fullPath.split("\\");
   return parts.map((part, idx) => (

@@ -239,3 +239,12 @@ export function IconSearch({ className }: IconProps) {
     </svg>
   );
 }
+
+export function IconInfo({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5M12 8h.01" />
+    </svg>
+  );
+}
