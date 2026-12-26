@@ -87,7 +87,7 @@ export function DuplicatesView({
   }
 
   async function handleAssignDuplicate(entry: HistoryEntry) {
-    const rawTarget = (dupChoice[entry.id] ?? subjectFolders[0] ?? "").trim();
+    const rawTarget = (dupChoice[entry.id] ?? "").trim();
     if (!rawTarget) {
       setDupError((prev) => ({
         ...prev,
@@ -158,7 +158,7 @@ export function DuplicatesView({
                 : "Added outside I-Ligpit";
               const copyPath = extractFolderLabel(entry.destination_path, destRoot);
               const moveOpen = dupMoveOpenId === entry.id;
-              const rawDupChoice = dupChoice[entry.id] ?? subjectFolders[0] ?? "";
+              const rawDupChoice = dupChoice[entry.id] ?? "";
               return (
                 <article key={entry.id} className="dup-card">
                   <div className="dup-card-main">

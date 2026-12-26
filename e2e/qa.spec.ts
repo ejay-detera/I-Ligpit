@@ -172,10 +172,16 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       await page.getByRole("button", { name: "Activity", exact: true }).click();
       await page.getByRole("button", { name: "Enable auto-move" }).click();
       await expect(page.locator(".hero-title")).toContainText("Iggy is watching");
+      const heroYBeforeScan = (await page.locator(".hero").boundingBox())?.y ?? 0;
       await page.getByRole("button", { name: "Scan now" }).click();
       await expect(page.getByRole("heading", { name: /Scan finished/i })).toBeVisible({ timeout: 30_000 });
       await page.keyboard.press("Escape");
       await shot(page, "08-activity-after-real-move");
+      const heroYAfterToasts = (await page.locator(".hero").boundingBox())?.y ?? 0;
+      console.log(`[QA CHECK] Hero Y before toasts = ${heroYBeforeScan}, after toasts = ${heroYAfterToasts}`);
+      expect(heroYAfterToasts, "Fixed toast overlay must not push hero down").toBeCloseTo(heroYBeforeScan, 0);
+      const reviewToastCount = await page.locator(".toast", { hasText: /to Not sure/i }).count();
+      expect(reviewToastCount, "Multiple Not sure notices merge into one toast").toBeLessThanOrEqual(1);
 
       // Check real disk outcomes
       expect.soft(fs.existsSync(path.join(QA_LIBRARY, "School", "IT-301_Lecture1.pdf")), "School filename match").toBe(true);
@@ -308,7 +314,9 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       await page.locator(".dup-card").first().getByRole("button", { name: "Move" }).click();
       const dupInputVal = await page.locator('.dup-move-drawer input').first().inputValue();
       console.log(`[QA CHECK] Duplicates Move input initial value = "${dupInputVal}"`);
-      expect.soft(dupInputVal, "Duplicates Move input should start blank so datalist shows all folders").toBe("");
+      expect(dupInputVal, "Duplicates Move input should start blank so datalist shows all folders").toBe("");
+      await page.locator(".dup-card").first().getByRole("button", { name: "Move here" }).click();
+      await expect(page.locator(".dup-card .inline-error").first()).toContainText(/pick a folder/i);
       await shot(page, "14-duplicates-move-drawer");
 
       // Recycle the duplicate copy (tiny QA file)
@@ -398,6 +406,7 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
         await pop.emulateMedia({ colorScheme: "light" });
         await pop.waitForTimeout(200);
         await shot(pop, "22-popover-light");
+        await expect(pop.locator('button[aria-label="Pause sorting"]')).toBeVisible();
       } else {
         console.log("[QA CHECK] popover.html target not exposed via CDP");
       }
