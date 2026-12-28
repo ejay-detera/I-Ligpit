@@ -24,6 +24,7 @@ interface DuplicatesViewProps {
   onReveal: (path: string) => Promise<void>;
   onRunCommand: (id: string, fn: () => Promise<AppSnapshot>) => Promise<void>;
   onOpenCreateFolderModal: (next: CreateFolderModalState) => void;
+  onUndoBatch: (entryIds: string[]) => Promise<void>;
   onScrollTop: () => void;
 }
 
@@ -38,10 +39,12 @@ export function DuplicatesView({
   onReveal,
   onRunCommand,
   onOpenCreateFolderModal,
+  onUndoBatch,
   onScrollTop,
 }: DuplicatesViewProps) {
   const [dupPage, setDupPage] = useState(1);
   const [dupSearch, setDupSearch] = useState("");
+  const [dupSelected, setDupSelected] = useState<Record<string, boolean>>({});
   const [dupMoveOpenId, setDupMoveOpenId] = useState<string | null>(null);
   const [dupChoice, setDupChoice] = useState<Record<string, string>>({});
   const [dupError, setDupError] = useState<Record<string, string>>({});
@@ -62,6 +65,40 @@ export function DuplicatesView({
     [duplicateEntries, dupSearch],
   );
   const dupSlice = paginate(filteredDuplicates, dupPage, DUP_PAGE_SIZE);
+  const selectableDuplicates = useMemo(
+    () => filteredDuplicates.filter((entry) => !entry.from_disk),
+    [filteredDuplicates],
+  );
+  const selectedDuplicates = useMemo(
+    () => selectableDuplicates.filter((entry) => dupSelected[entry.id]),
+    [selectableDuplicates, dupSelected],
+  );
+  const allDupsSelected =
+    selectableDuplicates.length > 0 &&
+    selectedDuplicates.length === selectableDuplicates.length;
+  const partiallyDupsSelected = selectedDuplicates.length > 0 && !allDupsSelected;
+
+  function toggleSelectAllDups(checked: boolean) {
+    setDupSelected((prev) => {
+      const next = { ...prev };
+      for (const entry of selectableDuplicates) {
+        if (checked) next[entry.id] = true;
+        else delete next[entry.id];
+      }
+      return next;
+    });
+  }
+
+  async function handleUndoSelected() {
+    const ids = selectedDuplicates.map((entry) => entry.id);
+    if (ids.length === 0) return;
+    await onUndoBatch(ids);
+    setDupSelected((prev) => {
+      const next = { ...prev };
+      for (const id of ids) delete next[id];
+      return next;
+    });
+  }
 
   function goToPage(next: number) {
     setDupPage(next);
@@ -196,6 +233,46 @@ export function DuplicatesView({
         </div>
       ) : (
         <>
+          <div className="bulk-select-bar">
+            <label className="review-group-select-all">
+              <input
+                type="checkbox"
+                checked={allDupsSelected}
+                disabled={selectableDuplicates.length === 0}
+                ref={(el) => {
+                  if (el) el.indeterminate = partiallyDupsSelected;
+                }}
+                aria-label={`Select all ${selectableDuplicates.length} duplicate copies`}
+                onChange={(e) => toggleSelectAllDups(e.target.checked)}
+              />
+              <span>
+                Select all ({selectableDuplicates.length} cop
+                {selectableDuplicates.length === 1 ? "y" : "ies"})
+              </span>
+            </label>
+            {selectedDuplicates.length > 0 && (
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="btn btn-quiet btn-sm"
+                  disabled={busyId === "batch-undo"}
+                  onClick={() => toggleSelectAllDups(false)}
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busyId === "batch-undo"}
+                  onClick={() => void handleUndoSelected()}
+                >
+                  {busyId === "batch-undo"
+                    ? "Undoing..."
+                    : `Undo selected (${selectedDuplicates.length})`}
+                </button>
+              </div>
+            )}
+          </div>
           <div ref={listRef} className="dup-list">
             {dupSlice.items.map((entry) => {
               const keepName = entry.duplicate_of
@@ -210,6 +287,23 @@ export function DuplicatesView({
               return (
                 <article key={entry.id} className="dup-card">
                   <div className="dup-card-main">
+                    <input
+                      type="checkbox"
+                      className="dup-check"
+                      checked={Boolean(dupSelected[entry.id])}
+                      disabled={entry.from_disk}
+                      aria-label={
+                        entry.from_disk
+                          ? `${entry.file_name} added outside I-Ligpit`
+                          : `Select ${entry.file_name} to undo`
+                      }
+                      onChange={(e) =>
+                        setDupSelected((prev) => ({
+                          ...prev,
+                          [entry.id]: e.target.checked,
+                        }))
+                      }
+                    />
                     <div className="dup-boxes">
                       <div className="dup-box">
                         <span className="dup-tag dup-tag-keep">Keep</span>

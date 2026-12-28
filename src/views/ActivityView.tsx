@@ -9,7 +9,8 @@ import {
   ScanProgress,
   SubjectFolderInfo,
 } from "../types";
-import { pickFolders } from "./activityData";
+import { ToastAction } from "../components/toasts";
+import { buildActivityRows, pickFolders } from "./activityData";
 import { ActivityHero } from "./ActivityHero";
 import { fuzzyMatches } from "./search";
 import {
@@ -81,10 +82,11 @@ interface ActivityViewProps {
   setBusyId: (id: string | null) => void;
   setSnapshot: (snap: AppSnapshot) => void;
   setBannerError: (msg: string | null) => void;
-  setInfoNotice: (msg: string | null) => void;
+  setInfoNotice: (msg: string | null, action?: ToastAction) => void;
   onSelectScanSource: (val: string) => void;
   onAddWatchedFolder: () => void;
   onResetWatchedDirs: () => void;
+  onChangeDestinationRoot: () => void;
   onScanNow: () => void;
   onResumeSorting: () => void;
   onEnableAutoMove: () => void;
@@ -95,6 +97,7 @@ interface ActivityViewProps {
   onRunCommand: (id: string, fn: () => Promise<AppSnapshot>) => Promise<void>;
   onOpenCreateFolderModal: (next: CreateFolderModalState) => void;
   onSaveRuleFromSelection: (draft: RuleDraft) => void;
+  onUndoBatch: (entryIds: string[]) => Promise<void>;
   onScrollTop: () => void;
 }
 
@@ -118,6 +121,7 @@ export function ActivityView({
   onSelectScanSource,
   onAddWatchedFolder,
   onResetWatchedDirs,
+  onChangeDestinationRoot,
   onScanNow,
   onResumeSorting,
   onEnableAutoMove,
@@ -128,6 +132,7 @@ export function ActivityView({
   onRunCommand,
   onOpenCreateFolderModal,
   onSaveRuleFromSelection,
+  onUndoBatch,
   onScrollTop,
 }: ActivityViewProps) {
   const [activitySearch, setActivitySearch] = useState("");
@@ -206,7 +211,7 @@ export function ActivityView({
           : entry.file_name;
       const returnedFolder =
         entry.undone || entry.status === "undone"
-          ? undoneDestinationInfo(entry.source_path, watchedDirsList).folderName
+          ? undoneDestinationInfo(entry.returned_to ?? entry.source_path, watchedDirsList).folderName
           : null;
       return fuzzyMatches(activitySearch, [
         entry.file_name,
@@ -225,7 +230,12 @@ export function ActivityView({
 
   const selectedReviewCount = visibleSelectedReviewEntries.length;
 
-  const activitySlice = paginate(filteredActivity, activityPage, ACTIVITY_PAGE_SIZE);
+  const activityRows = useMemo(
+    () => buildActivityRows(filteredActivity, activityFilter === "all"),
+    [filteredActivity, activityFilter],
+  );
+
+  const activitySlice = paginate(activityRows, activityPage, ACTIVITY_PAGE_SIZE);
 
   function goToPage(next: number) {
     setActivityPage(next);
@@ -256,7 +266,12 @@ export function ActivityView({
       });
       setSnapshot(res.snapshot);
       if (res.moved > 0) {
-        setInfoNotice(`Moved ${res.moved} file${res.moved === 1 ? "" : "s"} to ${targetFolder}/`);
+        setInfoNotice(
+          `Moved ${res.moved} file${res.moved === 1 ? "" : "s"} to ${targetFolder}/`,
+          res.moved_ids.length > 0
+            ? { label: "Undo", onClick: () => void onUndoBatch(res.moved_ids) }
+            : undefined,
+        );
       }
       if (res.errors.length > 0) {
         const msg =
@@ -357,9 +372,11 @@ export function ActivityView({
         defaultDownloadDir={defaultDownloadDir}
         activeScanSource={activeScanSource}
         isDefaultWatchedOnly={isDefaultWatchedOnly}
+        destRoot={destRoot}
         onSelectScanSource={onSelectScanSource}
         onAddWatchedFolder={onAddWatchedFolder}
         onResetWatchedDirs={onResetWatchedDirs}
+        onChangeDestinationRoot={onChangeDestinationRoot}
         onScanNow={onScanNow}
         onResumeSorting={onResumeSorting}
         onEnableAutoMove={onEnableAutoMove}
@@ -446,7 +463,7 @@ export function ActivityView({
       </div>
 
       <section className="panel panel-activity" data-tour="activity" aria-label="Activity history">
-        {filteredActivity.length === 0 ? (
+        {activityRows.length === 0 ? (
           <div className="empty-state">
             <IconFolder />
             <h2>
@@ -463,18 +480,51 @@ export function ActivityView({
         ) : (
           <>
             <div ref={listRef} className="row-list">
-              {activitySlice.items.map((entry, idx) => {
-                const bucket = dayBucketLabel(entry.timestamp_ms);
+              {activitySlice.items.map((row, idx) => {
+                const entry = row.entry;
+                const bucket = dayBucketLabel(row.timestampMs);
                 const prevBucket =
-                  idx > 0 ? dayBucketLabel(activitySlice.items[idx - 1].timestamp_ms) : null;
+                  idx > 0 ? dayBucketLabel(activitySlice.items[idx - 1].timestampMs) : null;
                 const badge = getFileBadge(entry.file_name);
-                const isReview = entry.status === "needs_review" && !entry.undone;
-                const isSelected = Boolean(selectedActivityIds[entry.id]);
-                const suggested = isReview ? suggestTopicOrCourseKeyword(entry.file_name) : null;
                 const displayName =
                   entry.status !== "dry_run" && entry.destination_path
                     ? baseName(entry.destination_path) || entry.file_name
                     : entry.file_name;
+                if (row.kind === "undo") {
+                  const lost = snapshot?.lost_undone_ids?.includes(entry.id);
+                  const undoLabel = lost
+                    ? "Moved or deleted"
+                    : `Back in ${undoneDestinationInfo(entry.returned_to ?? entry.source_path, watchedDirsList).folderName}`;
+                  return (
+                    <Fragment key={row.key}>
+                      {bucket !== prevBucket && <div className="day-header">{bucket}</div>}
+                      <div className="activity-row is-undo-event">
+                        <div className="activity-left">
+                          <input
+                            type="checkbox"
+                            checked={false}
+                            disabled
+                            aria-label={`Undid ${displayName}`}
+                          />
+                          <span className={`file-badge ${badge.cls}`}>{badge.label}</span>
+                          <span className="activity-name" title={`Undid: ${displayName}`}>
+                            Undid: {displayName}
+                          </span>
+                        </div>
+                        <div className="activity-right">
+                          <span className="activity-dest is-undone" title={entry.reason}>
+                            <span>{undoLabel}</span>
+                          </span>
+                          <span className="activity-time">{formatTime(row.timestampMs)}</span>
+                          <div className="activity-actions" />
+                        </div>
+                      </div>
+                    </Fragment>
+                  );
+                }
+                const isReview = entry.status === "needs_review" && !entry.undone;
+                const isSelected = Boolean(selectedActivityIds[entry.id]);
+                const suggested = isReview ? suggestTopicOrCourseKeyword(entry.file_name) : null;
                 const displayTitle =
                   displayName !== entry.file_name
                     ? `${displayName} (from ${entry.file_name})`
@@ -483,7 +533,7 @@ export function ActivityView({
                 const canUndo = !entry.undone && !entry.from_disk && entry.status !== "dry_run";
                 const isNewMoved = newlyMovedIds.has(entry.id);
                 return (
-                  <Fragment key={entry.id}>
+                  <Fragment key={row.key}>
                     {bucket !== prevBucket && <div className="day-header">{bucket}</div>}
                     <div
                       className={`activity-row ${isSelected ? "is-selected" : ""} ${isNewMoved ? "is-new-moved" : ""}`}
@@ -538,10 +588,21 @@ export function ActivityView({
                           </span>
                         )}
                         {(entry.undone || entry.status === "undone") && (() => {
-                          const info = undoneDestinationInfo(entry.source_path, watchedDirsList);
+                          const info = snapshot?.lost_undone_ids?.includes(entry.id)
+                            ? {
+                                label: "Moved or deleted",
+                                tooltip: "Iggy put this file back, but it is not there anymore.",
+                              }
+                            : (() => {
+                                const found = undoneDestinationInfo(
+                                  entry.returned_to ?? entry.source_path,
+                                  watchedDirsList,
+                                );
+                                return { label: `Back in ${found.folderName}`, tooltip: found.tooltip };
+                              })();
                           return (
                             <span className="activity-dest is-undone">
-                              <span>Back in {info.folderName}</span>
+                              <span>{info.label}</span>
                               <span
                                 className="info-tip-wrap"
                                 tabIndex={0}
@@ -558,7 +619,8 @@ export function ActivityView({
                         })()}
                         <span className="activity-time">{formatTime(entry.timestamp_ms)}</span>
                         <div className="activity-actions">
-                          {entry.status !== "dry_run" && (
+                          {entry.status !== "dry_run" &&
+                            !snapshot?.lost_undone_ids?.includes(entry.id) && (
                             <button
                               type="button"
                               className="btn btn-quiet btn-sm"
@@ -566,7 +628,9 @@ export function ActivityView({
                               aria-label={`Show ${entry.file_name} in Explorer`}
                               onClick={() =>
                                 void onReveal(
-                                  entry.undone ? entry.source_path : entry.destination_path,
+                                  entry.undone
+                                    ? (entry.returned_to ?? entry.source_path)
+                                    : entry.destination_path,
                                 )
                               }
                             >

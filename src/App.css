@@ -232,6 +232,19 @@ input[type="checkbox"]:disabled {
   grid-template-rows: minmax(0, 1fr);
   height: 100vh;
   overflow: hidden;
+  transition: grid-template-columns var(--dur-fast) ease;
+}
+
+.app-shell.sidebar-collapsed {
+  grid-template-columns: 56px minmax(0, 1fr) 272px;
+}
+
+.app-shell.rail-collapsed {
+  grid-template-columns: 224px minmax(0, 1fr) 44px;
+}
+
+.app-shell.sidebar-collapsed.rail-collapsed {
+  grid-template-columns: 56px minmax(0, 1fr) 44px;
 }
 
 .sidebar {
@@ -249,12 +262,88 @@ input[type="checkbox"]:disabled {
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 2px 6px;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 2px 2px 6px;
   color: var(--text-primary);
   font-weight: 700;
   font-size: 1.25rem;
   letter-spacing: -0.025em;
+}
+
+.brand-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.panel-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.panel-toggle-btn:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.app-shell.sidebar-collapsed .sidebar {
+  padding: 18px 8px 14px;
+  align-items: center;
+}
+
+.app-shell.sidebar-collapsed .brand {
+  flex-direction: column;
+  justify-content: center;
+  padding: 0;
+  gap: 10px;
+}
+
+.app-shell.sidebar-collapsed .brand-text,
+.app-shell.sidebar-collapsed .beta-pill,
+.app-shell.sidebar-collapsed .nav-count,
+.app-shell.sidebar-collapsed .sidebar-status-card {
+  display: none;
+}
+
+.app-shell.sidebar-collapsed .nav {
+  width: 100%;
+  align-items: center;
+}
+
+.app-shell.sidebar-collapsed .nav-item {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  justify-content: center;
+}
+
+.app-shell.sidebar-collapsed .nav-item-label {
+  justify-content: center;
+}
+
+.app-shell.sidebar-collapsed .nav-item-label > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .brand-mark {
@@ -815,6 +904,27 @@ input[type="checkbox"]:disabled {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 14px;
+}
+
+.hero-dest {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 0;
+  font-size: 0.78125rem;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.hero-dest strong {
+  color: var(--on-blue);
+  font-weight: 600;
+}
+
+.hero-dest-change {
+  color: var(--on-blue);
+  font-size: inherit;
+  text-decoration: underline;
 }
 
 .hero .btn {
@@ -1553,6 +1663,19 @@ input[type="checkbox"]:disabled {
   gap: 10px;
 }
 
+.bulk-select-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: 0.85rem;
+}
+
 .dup-card {
   display: flex;
   flex-shrink: 0;
@@ -1568,6 +1691,10 @@ input[type="checkbox"]:disabled {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.dup-check {
+  flex: none;
 }
 
 .dup-boxes {
@@ -2239,12 +2366,35 @@ input[type="checkbox"]:disabled {
   color: var(--on-blue);
 }
 
+.rail.is-collapsed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 12px;
+}
+
+.rail-toggle {
+  color: var(--on-blue);
+}
+
+.rail-toggle:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--on-blue);
+}
+
+.rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
 .rail-iggy-wrap {
   position: absolute;
-  left: 16px;
-  bottom: -48px;
-  width: 240px;
-  height: 240px;
+  left: 58px;
+  bottom: 12px;
+  width: 156px;
+  height: 156px;
   pointer-events: none;
 }
 
@@ -2263,7 +2413,7 @@ input[type="checkbox"]:disabled {
   left: 8px;
   right: 8px;
   top: 8px;
-  bottom: 96px;
+  bottom: 176px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -2412,6 +2562,20 @@ input[type="checkbox"]:disabled {
   flex-direction: column;
   gap: 8px;
   pointer-events: none;
+}
+
+.app-shell.sidebar-collapsed .toast-stack {
+  width: min(420px, calc(100vw - 372px));
+}
+
+.app-shell.rail-collapsed .toast-stack {
+  right: 60px;
+  width: min(420px, calc(100vw - 300px));
+}
+
+.app-shell.sidebar-collapsed.rail-collapsed .toast-stack {
+  right: 60px;
+  width: min(420px, calc(100vw - 140px));
 }
 
 .app-shell:has(.bulk-bar) .toast-stack {
@@ -2816,11 +2980,18 @@ dialog.scan-modal.tour::backdrop {
 }
 
 @media (max-width: 1099px) {
-  .app-shell {
+  .app-shell,
+  .app-shell.rail-collapsed {
     grid-template-columns: 224px minmax(0, 1fr);
   }
 
-  .rail {
+  .app-shell.sidebar-collapsed,
+  .app-shell.sidebar-collapsed.rail-collapsed {
+    grid-template-columns: 56px minmax(0, 1fr);
+  }
+
+  .rail,
+  .rail.is-collapsed {
     display: none;
   }
 
@@ -2828,9 +2999,16 @@ dialog.scan-modal.tour::backdrop {
     display: flex;
   }
 
-  .toast-stack {
+  .toast-stack,
+  .app-shell.rail-collapsed .toast-stack {
     right: 16px;
     width: min(420px, calc(100vw - 260px));
+  }
+
+  .app-shell.sidebar-collapsed .toast-stack,
+  .app-shell.sidebar-collapsed.rail-collapsed .toast-stack {
+    right: 16px;
+    width: min(420px, calc(100vw - 92px));
   }
 }
 
@@ -2855,9 +3033,48 @@ dialog.scan-modal.tour::backdrop {
 }
 
 @media (max-width: 720px) {
-  .app-shell {
+  .app-shell,
+  .app-shell.sidebar-collapsed,
+  .app-shell.rail-collapsed,
+  .app-shell.sidebar-collapsed.rail-collapsed {
     grid-template-columns: 1fr;
     grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .sidebar-toggle {
+    display: none;
+  }
+
+  .app-shell.sidebar-collapsed .brand-text,
+  .app-shell.sidebar-collapsed .beta-pill,
+  .app-shell.sidebar-collapsed .nav-count,
+  .app-shell.sidebar-collapsed .sidebar-status-card {
+    display: flex;
+  }
+
+  .app-shell.sidebar-collapsed .nav-item {
+    width: auto;
+    height: auto;
+    padding: 8px 10px;
+  }
+
+  .app-shell.sidebar-collapsed .nav-item-label > span {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip: auto;
+  }
+
+  .app-shell.sidebar-collapsed .sidebar {
+    padding: 12px 14px;
+    align-items: stretch;
+  }
+
+  .app-shell.sidebar-collapsed .brand {
+    flex-direction: row;
+    justify-content: flex-start;
   }
 
   .toast-stack {

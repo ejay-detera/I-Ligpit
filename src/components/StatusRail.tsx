@@ -1,5 +1,12 @@
 import { AppSnapshot, HistoryEntry } from "../types";
-import { BrandMark, IconAlert, IconPause, IconPlay } from "./Icons";
+import {
+  BrandMark,
+  IconAlert,
+  IconChevronLeft,
+  IconChevronRight,
+  IconPause,
+  IconPlay,
+} from "./Icons";
 
 interface StatusRailProps {
   snapshot: AppSnapshot | null;
@@ -7,6 +14,8 @@ interface StatusRailProps {
   reviewEntries: HistoryEntry[];
   busyId: string | null;
   hopping: boolean;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
   onHopEnd: () => void;
   onTogglePause: () => void;
   onOpenReview: () => void;
@@ -19,6 +28,8 @@ export function StatusRail({
   reviewEntries,
   busyId,
   hopping,
+  collapsed,
+  onToggleCollapse,
   onHopEnd,
   onTogglePause,
   onOpenReview,
@@ -32,6 +43,23 @@ export function StatusRail({
       ? "dot-warn"
       : "dot-live";
 
+  if (collapsed) {
+    return (
+      <aside className="rail is-collapsed" data-tour="rail" aria-label="Status and review queue">
+        <button
+          type="button"
+          className="panel-toggle-btn rail-toggle"
+          aria-label="Expand status panel"
+          aria-expanded={false}
+          title="Expand status panel"
+          onClick={onToggleCollapse}
+        >
+          <IconChevronLeft />
+        </button>
+      </aside>
+    );
+  }
+
   return (
     <aside className="rail" data-tour="rail" aria-label="Status and review queue">
       <div
@@ -41,9 +69,21 @@ export function StatusRail({
         <BrandMark className="rail-iggy" />
       </div>
       <div className="rail-glass">
-        <div className="rail-status">
-          <span className={`dot ${dotClass}`} aria-hidden="true" />
-          <span>{statusTitle}</span>
+        <div className="rail-head">
+          <div className="rail-status">
+            <span className={`dot ${dotClass}`} aria-hidden="true" />
+            <span>{statusTitle}</span>
+          </div>
+          <button
+            type="button"
+            className="panel-toggle-btn rail-toggle"
+            aria-label="Collapse status panel"
+            aria-expanded={true}
+            title="Collapse status panel"
+            onClick={onToggleCollapse}
+          >
+            <IconChevronRight />
+          </button>
         </div>
 
         {missingCount > 0 && (

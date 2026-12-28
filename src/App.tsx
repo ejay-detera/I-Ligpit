@@ -8,6 +8,8 @@ import {
   BrandMark,
   IconAlert,
   IconCheck,
+  IconChevronLeft,
+  IconChevronRight,
   IconClock,
   IconClose,
   IconCopy,
@@ -30,6 +32,7 @@ import {
   isRetryable,
   NEEDS_REVIEW_TOAST_ID,
   NewToast,
+  ToastAction,
   ToastItem,
   toastLifetimeMs,
 } from "./components/toasts";
@@ -39,6 +42,7 @@ import {
   AppErrorPayload,
   AppSnapshot,
   BatchAssignResult,
+  BatchUndoResult,
   formatIpcError,
   HistoryEntry,
   ipcErrorKind,
@@ -201,9 +205,9 @@ export default function App() {
   );
 
   const setInfoNotice = useCallback(
-    (msg: string | null) => {
+    (msg: string | null, action?: ToastAction) => {
       if (msg) {
-        pushToast({ kind: "success", text: msg });
+        pushToast({ kind: "success", text: msg, action });
       }
     },
     [pushToast],
@@ -260,6 +264,36 @@ export default function App() {
       setSnapshot(next);
     },
     [markMovedRowHighlight],
+  );
+
+  const handleUndoBatch = useCallback(
+    async (entryIds: string[]) => {
+      if (entryIds.length === 0) return;
+      setBusyId("batch-undo");
+      setBannerError(null);
+      try {
+        const res = await invoke<BatchUndoResult>("undo_moves_batch", { entryIds });
+        applySnapshot(res.snapshot);
+        if (res.undone > 0) {
+          pushToast({
+            kind: "success",
+            text: `Undid ${res.undone} file${res.undone === 1 ? "" : "s"}.`,
+          });
+        }
+        if (res.errors.length > 0) {
+          const msg =
+            res.undone > 0
+              ? `Undid ${res.undone}, failed ${res.errors.length}: ${res.errors.join(" | ")}`
+              : `Failed to undo: ${res.errors.join(" | ")}`;
+          setBannerError(msg);
+        }
+      } catch (err) {
+        setBannerError(formatIpcError(err));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [applySnapshot, pushToast, setBannerError],
   );
 
   useEffect(() => {
@@ -548,9 +582,37 @@ export default function App() {
       setCreateFolderModal(null);
       setInfoNotice(
         `Created ${cleanName}/ and moved ${res.moved} file${res.moved === 1 ? "" : "s"}${learnKw ? ` (rule saved for "${learnKw}")` : ""}.`,
+        res.moved_ids.length > 0
+          ? { label: "Undo", onClick: () => void handleUndoBatch(res.moved_ids) }
+          : undefined,
       );
     } catch (err) {
       setCreateFolderError(formatIpcError(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleChangeDestinationRoot() {
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Choose where I-Ligpit saves sorted files",
+      });
+      if (!picked || typeof picked !== "string") return;
+      setBusyId("change-dest");
+      const snap = await invoke<AppSnapshot>("set_destination_root", { path: picked });
+      applySnapshot(snap);
+      if (sameWinPath(snap.config.destination_root, picked)) {
+        setInfoNotice(`Sorted library updated to ${snap.config.destination_root}`);
+      } else {
+        setInfoNotice(
+          `Folder was not empty, so I-Ligpit created and selected ${snap.config.destination_root}`,
+        );
+      }
+    } catch (err) {
+      pushError(err);
     } finally {
       setBusyId(null);
     }
@@ -666,18 +728,56 @@ export default function App() {
     );
   };
 
+  const sidebarCollapsed = Boolean(snapshot?.config.sidebar_collapsed);
+  const railCollapsed = Boolean(snapshot?.config.rail_collapsed);
+
+  const toggleSidebar = () => {
+    if (!snapshot) return;
+    void runCommand("panel-layout", () =>
+      invoke<AppSnapshot>("set_panel_layout", {
+        sidebarCollapsed: !sidebarCollapsed,
+        railCollapsed,
+      }),
+    );
+  };
+
+  const toggleRail = () => {
+    if (!snapshot) return;
+    void runCommand("panel-layout", () =>
+      invoke<AppSnapshot>("set_panel_layout", {
+        sidebarCollapsed,
+        railCollapsed: !railCollapsed,
+      }),
+    );
+  };
+
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${railCollapsed ? "rail-collapsed" : ""}`}
+    >
       <aside className="sidebar" aria-label="Main navigation">
         <div className="brand">
-          <BrandMark className="brand-mark" />
-          <span>I-Ligpit</span>
-          <span className="beta-pill">Beta</span>
+          <div className="brand-id">
+            <BrandMark className="brand-mark" />
+            <span className="brand-text">I-Ligpit</span>
+            <span className="beta-pill">Beta</span>
+          </div>
+          <button
+            type="button"
+            className="panel-toggle-btn sidebar-toggle"
+            aria-label={sidebarCollapsed ? "Expand navigation sidebar" : "Collapse navigation sidebar"}
+            aria-expanded={!sidebarCollapsed}
+            title={sidebarCollapsed ? "Expand navigation sidebar" : "Collapse navigation sidebar"}
+            onClick={toggleSidebar}
+          >
+            {sidebarCollapsed ? <IconChevronRight /> : <IconChevronLeft />}
+          </button>
         </div>
 
         <nav className="nav">
           <button
             type="button"
+            title="Activity"
             className={`nav-item ${view === "activity" ? "active" : ""}`}
             onClick={() => setView("activity")}
           >
@@ -689,6 +789,7 @@ export default function App() {
 
           <button
             type="button"
+            title="Needs review"
             data-tour="needs-you"
             className={`nav-item ${view === "review" ? "active" : ""}`}
             onClick={() => setView("review")}
@@ -704,6 +805,7 @@ export default function App() {
 
           <button
             type="button"
+            title="Duplicates"
             data-tour="needs-you"
             className={`nav-item ${view === "duplicates" ? "active" : ""}`}
             onClick={() => setView("duplicates")}
@@ -719,6 +821,7 @@ export default function App() {
 
           <button
             type="button"
+            title="Subject rules"
             data-tour="rules"
             className={`nav-item ${view === "rules" ? "active" : ""}`}
             onClick={() => setView("rules")}
@@ -731,6 +834,7 @@ export default function App() {
 
           <button
             type="button"
+            title="Settings"
             className={`nav-item ${view === "settings" ? "active" : ""}`}
             onClick={() => setView("settings")}
           >
@@ -1014,6 +1118,7 @@ export default function App() {
                 onSelectScanSource={setSelectedScanSource}
                 onAddWatchedFolder={() => void handleAddWatchedFolder(true)}
                 onResetWatchedDirs={() => void handleResetWatchedDirs()}
+                onChangeDestinationRoot={() => void handleChangeDestinationRoot()}
                 onScanNow={() => void handleScanNow(false)}
                 onResumeSorting={togglePause}
                 onEnableAutoMove={() =>
@@ -1028,6 +1133,7 @@ export default function App() {
                 onRunCommand={runCommand}
                 onOpenCreateFolderModal={openCreateFolderModal}
                 onSaveRuleFromSelection={handleSaveRuleFromSelection}
+                onUndoBatch={handleUndoBatch}
                 onScrollTop={() => {
                   if (mainRef.current) mainRef.current.scrollTop = 0;
                 }}
@@ -1048,6 +1154,7 @@ export default function App() {
                 onReveal={handleReveal}
                 onRunCommand={runCommand}
                 onOpenCreateFolderModal={openCreateFolderModal}
+                onUndoBatch={handleUndoBatch}
                 onScrollTop={() => {
                   if (mainRef.current) mainRef.current.scrollTop = 0;
                 }}
@@ -1066,6 +1173,7 @@ export default function App() {
                 onReveal={handleReveal}
                 onRunCommand={runCommand}
                 onOpenCreateFolderModal={openCreateFolderModal}
+                onUndoBatch={handleUndoBatch}
                 onScrollTop={() => {
                   if (mainRef.current) mainRef.current.scrollTop = 0;
                 }}
@@ -1453,6 +1561,8 @@ export default function App() {
         reviewEntries={reviewEntries}
         busyId={busyId}
         hopping={railHopping}
+        collapsed={railCollapsed}
+        onToggleCollapse={toggleRail}
         onHopEnd={() => setRailHopping(false)}
         onTogglePause={togglePause}
         onOpenReview={() => setView("review")}

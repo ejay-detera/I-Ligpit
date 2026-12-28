@@ -11,7 +11,8 @@ pub mod watcher;
 use classifier::RulePreviewResult;
 use config::{
     cleanup_stale_temp_files, dedup_paths, list_files_in_dir, migrate_legacy_mascot_config,
-    mark_tutorial_completed, normalized_path_key, now_unix_ms, read_json_or_recover, write_json_atomic, AppConfig,
+    mark_tutorial_completed, normalized_path_key, now_unix_ms, read_json_or_recover,
+    save_panel_layout, write_json_atomic, AppConfig,
     DiskFileItem, MascotMode, MascotPosition, PeekEdge, SubjectRule,
 };
 use duplicates::{
@@ -151,7 +152,9 @@ fn reconcile_disk_entries(
                 undone: false,
                 user_dropped: false,
                 from_disk: true,
+                returned_to: None,
                 suggested_folders: Vec::new(),
+            undone_at_ms: None,
             });
         }
     }
@@ -173,7 +176,9 @@ fn reconcile_disk_entries(
                 undone: false,
                 user_dropped: false,
                 from_disk: true,
+                returned_to: None,
                 suggested_folders: Vec::new(),
+            undone_at_ms: None,
             });
         }
     }
@@ -199,6 +204,7 @@ pub struct AppSnapshot {
     pub default_download_dir: Option<String>,
     pub startup_warning: Option<String>,
     pub missing_watched_dirs: Vec<String>,
+    pub lost_undone_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -211,6 +217,14 @@ pub struct BatchAssignItem {
 pub struct BatchAssignResult {
     pub snapshot: AppSnapshot,
     pub moved: usize,
+    pub moved_ids: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchUndoResult {
+    pub snapshot: AppSnapshot,
+    pub undone: usize,
     pub errors: Vec<String>,
 }
 
@@ -331,6 +345,10 @@ impl CoreState {
         let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
         let not_sure_files = list_files_in_dir(&self.config.not_sure_dir());
         let dup_files = list_files_in_dir(&self.config.duplicates_dir());
+        let mut search_dirs: Vec<PathBuf> = app.path().download_dir().ok().into_iter().collect();
+        search_dirs.extend(self.config.watched_dirs.iter().cloned());
+        search_dirs.push(self.config.not_sure_dir());
+        let lost_undone_ids = self.history.locate_undone(&search_dirs).into_iter().collect();
         let (reconciled, pending_review_count) =
             reconcile_disk_entries(&self.history.entries, &not_sure_files, &dup_files);
         self.cached_pending_review = pending_review_count;
@@ -364,6 +382,7 @@ impl CoreState {
             default_download_dir,
             startup_warning: self.startup_warning.clone(),
             missing_watched_dirs,
+            lost_undone_ids,
         })
     }
 
@@ -985,6 +1004,74 @@ fn start_background_scan(
                     }
                 };
 
+                let modified_ms = if kind_owned == "not_sure" {
+                    None
+                } else {
+                    file_modified_ms(&file)
+                };
+
+                if kind_owned != "not_sure" {
+                    let mut pre_stop_paused = false;
+                    let mut pre_skip = false;
+                    let mut pre_checkpoint = None;
+                    {
+                        let managed = app_handle.state::<ManagedState>();
+                        if let Ok(mut guard) = managed.0.lock() {
+                            if guard.config.paused {
+                                pre_stop_paused = true;
+                            } else {
+                                let record_manual = !guard.config.dry_run;
+                                let CoreState {
+                                    hash_index,
+                                    history,
+                                    ..
+                                } = &mut *guard;
+                                let check = check_or_record_restored_file(
+                                    history,
+                                    hash_index,
+                                    &file,
+                                    hash_opt.as_deref(),
+                                    modified_ms,
+                                    record_manual,
+                                );
+                                if check != RestoredCheck::Process {
+                                    pre_skip = true;
+                                    watched_pass_seen.insert(file_key.clone());
+                                    if check == RestoredCheck::SkipRecorded {
+                                        dirty = true;
+                                        since_checkpoint += 1;
+                                        if let Err(err) = guard.persist_runtime() {
+                                            let _ = app_handle.emit("iligpit://error", err);
+                                        } else {
+                                            dirty = false;
+                                        }
+                                        if since_checkpoint >= SCAN_BROADCAST_EVERY {
+                                            since_checkpoint = 0;
+                                            if let Ok(snap) = guard.snapshot(&app_handle) {
+                                                pre_checkpoint =
+                                                    Some((snap, guard.mascot_ui_state()));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if pre_stop_paused {
+                        progress.cancelled = true;
+                        progress.remaining = remaining_after_batch + batch_total.saturating_sub(idx);
+                        break;
+                    }
+                    if let Some((snap, mui)) = pre_checkpoint {
+                        broadcast_state(&app_handle, &snap, &mui);
+                    }
+                    if pre_skip {
+                        progress.current = idx + 1;
+                        let _ = app_handle.emit("iligpit://scan-progress", &progress);
+                        continue;
+                    }
+                }
+
                 let needs_content = classifier::needs_content_extraction(&file, &rules);
                 let is_known_dup = if let Some(ref h) = hash_opt {
                     let managed = app_handle.state::<ManagedState>();
@@ -1033,14 +1120,43 @@ fn start_background_scan(
                                     || extraction,
                                 )
                             } else {
-                                mover::process_watched_prepared_with(
-                                    &file,
-                                    config,
-                                    hash_index,
+                                let check = check_or_record_restored_file(
                                     history,
-                                    hash_opt,
-                                    || extraction,
-                                )
+                                    hash_index,
+                                    &file,
+                                    hash_opt.as_deref(),
+                                    modified_ms,
+                                    !config.dry_run,
+                                );
+                                match check {
+                                    RestoredCheck::Skip => Ok(None),
+                                    RestoredCheck::SkipRecorded => {
+                                        dirty = true;
+                                        since_checkpoint += 1;
+                                        if let Err(err) = guard.persist_runtime() {
+                                            let _ = app_handle.emit("iligpit://error", err);
+                                        } else {
+                                            dirty = false;
+                                        }
+                                        if since_checkpoint >= SCAN_BROADCAST_EVERY {
+                                            since_checkpoint = 0;
+                                            if let Ok(snap) = guard.snapshot(&app_handle) {
+                                                checkpoint_out =
+                                                    Some((snap, guard.mascot_ui_state()));
+                                            }
+                                        }
+                                        watched_pass_seen.insert(file_key.clone());
+                                        Ok(None)
+                                    }
+                                    RestoredCheck::Process => mover::process_watched_prepared_with(
+                                        &file,
+                                        config,
+                                        hash_index,
+                                        history,
+                                        hash_opt,
+                                        || extraction,
+                                    ),
+                                }
                             };
 
                             if kind_owned == "not_sure" {
@@ -2133,7 +2249,7 @@ fn apply_assign_not_sure_batch(
     config: &mut AppConfig,
     hash_index: &mut HashIndex,
     history: &mut HistoryStore,
-) -> AppResult<(usize, Vec<String>, bool)> {
+) -> AppResult<(usize, Vec<String>, Vec<String>, bool)> {
     if items.is_empty() {
         return Err(AppError::HistoryEntryNotFound(
             "Select at least one file to move.".to_string(),
@@ -2157,7 +2273,7 @@ fn apply_assign_not_sure_batch(
             "Choose a subject folder instead of '{clean_folder}'."
         )));
     }
-    let mut moved = 0usize;
+    let mut moved_ids = Vec::new();
     let mut errors = Vec::new();
     for item in items {
         let res = if let Some(stripped) = item.entry_id.strip_prefix("disk-review-") {
@@ -2173,17 +2289,82 @@ fn apply_assign_not_sure_batch(
             mover::assign_not_sure_file(&item.entry_id, &clean_folder, config, hash_index, history)
         };
         match res {
-            Ok(_) => moved += 1,
+            Ok(entry) => moved_ids.push(entry.id),
             Err(err) => errors.push(err.to_string()),
         }
     }
+    let moved = moved_ids.len();
     let mut config_changed = false;
     if moved > 0
         && let Some(kw) = learn_keyword.map(str::trim).filter(|s| !s.is_empty())
     {
         config_changed = config.learn_keyword_for_folder(&clean_folder, kw)?;
     }
-    Ok((moved, errors, config_changed))
+    Ok((moved, moved_ids, errors, config_changed))
+}
+
+fn apply_undo_moves_batch(
+    entry_ids: &[String],
+    config: &mut AppConfig,
+    hash_index: &mut HashIndex,
+    history: &mut HistoryStore,
+) -> AppResult<(usize, Vec<String>)> {
+    if entry_ids.is_empty() {
+        return Err(AppError::HistoryEntryNotFound(
+            "Select at least one file to undo.".to_string(),
+        ));
+    }
+    let mut seen = HashSet::new();
+    let mut undone = 0usize;
+    let mut errors = Vec::new();
+    for id in entry_ids {
+        if !seen.insert(id.as_str()) {
+            continue;
+        }
+        let label = history
+            .entries
+            .iter()
+            .find(|e| e.id == *id)
+            .map(|e| e.file_name.clone())
+            .unwrap_or_else(|| id.clone());
+        match mover::undo_entry(id, config, hash_index, history) {
+            Ok(_) => undone += 1,
+            Err(err) => errors.push(format!("{label}: {err}")),
+        }
+    }
+    Ok((undone, errors))
+}
+
+#[tauri::command]
+fn undo_moves_batch(
+    entry_ids: Vec<String>,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<BatchUndoResult> {
+    require_main_window(&window)?;
+    let (undone, errors, snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        let CoreState {
+            config,
+            hash_index,
+            history,
+            ..
+        } = &mut *guard;
+        let (undone, errors) = apply_undo_moves_batch(&entry_ids, config, hash_index, history)?;
+        if undone > 0 {
+            guard.persist_runtime()?;
+        }
+        (undone, errors, guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    if undone > 0 {
+        broadcast_state(&app, &snap, &mui);
+    }
+    Ok(BatchUndoResult {
+        snapshot: snap,
+        undone,
+        errors,
+    })
 }
 
 #[tauri::command]
@@ -2196,7 +2377,7 @@ fn assign_not_sure_batch(
     state: State<'_, ManagedState>,
 ) -> AppResult<BatchAssignResult> {
     require_main_window(&window)?;
-    let (moved, errors, snap, mui) = {
+    let (moved, moved_ids, errors, snap, mui) = {
         let mut guard = lock_state(&state)?;
         let CoreState {
             config,
@@ -2204,7 +2385,7 @@ fn assign_not_sure_batch(
             history,
             ..
         } = &mut *guard;
-        let (moved, errors, config_changed) = apply_assign_not_sure_batch(
+        let (moved, moved_ids, errors, config_changed) = apply_assign_not_sure_batch(
             &items,
             &folder_name,
             learn_keyword.as_deref(),
@@ -2218,7 +2399,7 @@ fn assign_not_sure_batch(
         if config_changed {
             guard.persist_config()?;
         }
-        (moved, errors, guard.snapshot(&app)?, guard.mascot_ui_state())
+        (moved, moved_ids, errors, guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     if moved > 0 {
         broadcast_state(&app, &snap, &mui);
@@ -2226,6 +2407,7 @@ fn assign_not_sure_batch(
     Ok(BatchAssignResult {
         snapshot: snap,
         moved,
+        moved_ids,
         errors,
     })
 }
@@ -2434,6 +2616,25 @@ fn complete_tutorial(
         let mut guard = lock_state(&state)?;
         let config_path = guard.config_path.clone();
         mark_tutorial_completed(&mut guard.config, &config_path)?;
+        (guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    broadcast_state(&app, &snap, &mui);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn set_panel_layout(
+    sidebar_collapsed: bool,
+    rail_collapsed: bool,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<AppSnapshot> {
+    require_main_window(&window)?;
+    let (snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        let config_path = guard.config_path.clone();
+        save_panel_layout(&mut guard.config, &config_path, sidebar_collapsed, rail_collapsed)?;
         (guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     broadcast_state(&app, &snap, &mui);
@@ -2720,18 +2921,46 @@ fn file_modified_ms(path: &Path) -> Option<u64> {
         .map(|d| d.as_millis() as u64)
 }
 
-fn should_skip_undone_for_watcher(
-    history: &HistoryStore,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoredCheck {
+    Process,
+    Skip,
+    SkipRecorded,
+}
+
+fn file_name_eq_ignore_case(a: &Path, b: &Path) -> bool {
+    match (a.file_name(), b.file_name()) {
+        (Some(an), Some(bn)) => {
+            an.to_string_lossy().to_lowercase() == bn.to_string_lossy().to_lowercase()
+        }
+        _ => false,
+    }
+}
+
+fn entry_matches_file_name(entry: &HistoryEntry, path: &Path) -> bool {
+    file_name_eq_ignore_case(Path::new(&entry.file_name), path)
+        || file_name_eq_ignore_case(&entry.destination_path, path)
+}
+
+fn check_or_record_restored_file(
+    history: &mut HistoryStore,
+    hash_index: &mut HashIndex,
     path: &Path,
     file_hash: Option<&str>,
     modified_ms: Option<u64>,
-) -> bool {
+    record_manual_restore: bool,
+) -> RestoredCheck {
     let target_key = normalized_path_key(path);
-    history.entries.iter().any(|entry| {
-        if !entry.undone
-            || entry.reason.ends_with("moved to Recycle Bin")
-            || normalized_path_key(&entry.source_path) != target_key
-        {
+    let already_undone = history.entries.iter().any(|entry| {
+        if !entry.undone || entry.reason.ends_with("moved to Recycle Bin") {
+            return false;
+        }
+        let path_matches = normalized_path_key(&entry.source_path) == target_key
+            || entry
+                .returned_to
+                .as_ref()
+                .is_some_and(|p| normalized_path_key(p) == target_key);
+        if !path_matches {
             return false;
         }
         match (entry.sha256.is_empty(), file_hash) {
@@ -2739,7 +2968,72 @@ fn should_skip_undone_for_watcher(
             (true, None) => modified_ms.is_some_and(|mtime| mtime <= entry.timestamp_ms),
             _ => false,
         }
-    })
+    });
+    if already_undone {
+        return RestoredCheck::Skip;
+    }
+
+    let mut matched_any = false;
+    let mut name_match_gone_idx = None;
+    let mut any_gone_idx = None;
+    for (idx, entry) in history.entries.iter().enumerate() {
+        if entry.undone
+            || entry.reason.ends_with("moved to Recycle Bin")
+            || !matches!(
+                entry.status,
+                ActionStatus::Moved | ActionStatus::Duplicate | ActionStatus::NeedsReview
+            )
+            || normalized_path_key(&entry.destination_path) == target_key
+        {
+            continue;
+        }
+        if !modified_ms.is_some_and(|mtime| mtime <= entry.timestamp_ms) {
+            continue;
+        }
+        let content_matches = match (entry.sha256.is_empty(), file_hash) {
+            (false, Some(hash)) => entry.sha256 == hash,
+            (true, None) => entry_matches_file_name(entry, path),
+            _ => false,
+        };
+        if !content_matches {
+            continue;
+        }
+        let dest_exists = entry.destination_path.is_file();
+        if dest_exists && normalized_path_key(&entry.source_path) != target_key {
+            continue;
+        }
+        matched_any = true;
+        if !dest_exists {
+            if any_gone_idx.is_none() {
+                any_gone_idx = Some(idx);
+            }
+            if entry_matches_file_name(entry, path) && name_match_gone_idx.is_none() {
+                name_match_gone_idx = Some(idx);
+                break;
+            }
+        }
+    }
+
+    if !matched_any {
+        return RestoredCheck::Process;
+    }
+
+    if record_manual_restore
+        && let Some(idx) = name_match_gone_idx.or(any_gone_idx)
+    {
+        let entry = &mut history.entries[idx];
+        if !entry.sha256.is_empty() {
+            hash_index.remove_if_path(&entry.sha256, &entry.destination_path);
+        }
+        entry.undone = true;
+        entry.status = ActionStatus::Undone;
+        entry.returned_to = Some(path.to_path_buf());
+        entry.undone_at_ms = Some(now_unix_ms());
+        entry.reason = "you moved it back".to_string();
+        return RestoredCheck::SkipRecorded;
+    }
+
+    RestoredCheck::Skip
 }
 
 fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
@@ -2824,27 +3118,47 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                     continue;
                 }
             };
-            let modified_ms = if hash_opt.is_none() {
-                file_modified_ms(&path)
-            } else {
-                None
-            };
-            let skip_undone = {
+            let modified_ms = file_modified_ms(&path);
+            let skip_out = {
                 let managed = app.state::<ManagedState>();
-                managed
-                    .0
-                    .lock()
-                    .ok()
-                    .is_some_and(|g| {
-                        should_skip_undone_for_watcher(
-                            &g.history,
-                            &path,
-                            hash_opt.as_deref(),
-                            modified_ms,
-                        )
-                    })
+                let Ok(mut guard) = managed.0.lock() else {
+                    let _ = app.emit(
+                        "iligpit://error",
+                        AppError::StateLock("Internal state lock poisoned".to_string()),
+                    );
+                    continue;
+                };
+                let record_manual = !guard.config.dry_run;
+                let CoreState {
+                    hash_index,
+                    history,
+                    ..
+                } = &mut *guard;
+                let check = check_or_record_restored_file(
+                    history,
+                    hash_index,
+                    &path,
+                    hash_opt.as_deref(),
+                    modified_ms,
+                    record_manual,
+                );
+                if check == RestoredCheck::SkipRecorded {
+                    if let Err(err) = guard.persist_runtime() {
+                        let _ = app.emit("iligpit://error", err);
+                    }
+                    let out = guard
+                        .snapshot(&app)
+                        .ok()
+                        .map(|s| (s, guard.mascot_ui_state()));
+                    (true, out)
+                } else {
+                    (check == RestoredCheck::Skip, None)
+                }
             };
-            if skip_undone {
+            if let Some((snap, mui)) = skip_out.1 {
+                broadcast_state(&app, &snap, &mui);
+            }
+            if skip_out.0 {
                 continue;
             }
             let needs_content = classifier::needs_content_extraction(&path, &rules);
@@ -2874,14 +3188,39 @@ fn spawn_file_processor(app: AppHandle, rx: mpsc::Receiver<PathBuf>) {
                     );
                     continue;
                 };
-                if guard.config.paused
-                    || should_skip_undone_for_watcher(
-                        &guard.history,
-                        &path,
-                        hash_opt.as_deref(),
-                        modified_ms,
-                    )
-                {
+                if guard.config.paused {
+                    continue;
+                }
+                let record_manual = !guard.config.dry_run;
+                let CoreState {
+                    hash_index,
+                    history,
+                    ..
+                } = &mut *guard;
+                let check = check_or_record_restored_file(
+                    history,
+                    hash_index,
+                    &path,
+                    hash_opt.as_deref(),
+                    modified_ms,
+                    record_manual,
+                );
+                if check != RestoredCheck::Process {
+                    let out = if check == RestoredCheck::SkipRecorded {
+                        if let Err(err) = guard.persist_runtime() {
+                            let _ = app.emit("iligpit://error", err);
+                        }
+                        guard
+                            .snapshot(&app)
+                            .ok()
+                            .map(|s| (s, guard.mascot_ui_state()))
+                    } else {
+                        None
+                    };
+                    drop(guard);
+                    if let Some((snap, mui)) = out {
+                        broadcast_state(&app, &snap, &mui);
+                    }
                     continue;
                 }
                 let CoreState {
@@ -3658,6 +3997,7 @@ pub fn run() {
             undo_move,
             assign_not_sure_file,
             assign_not_sure_batch,
+        undo_moves_batch,
             assign_duplicate_file,
             delete_duplicate_file,
             set_destination_root,
@@ -3670,6 +4010,7 @@ pub fn run() {
             set_shortcut_enabled,
             set_autostart,
             complete_tutorial,
+        set_panel_layout,
             scan_now,
             rescan_not_sure,
             set_scan_paused,
@@ -3700,7 +4041,9 @@ mod tests {
             undone: false,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         };
         let disk_ns = vec![
             DiskFileItem {
@@ -3822,12 +4165,102 @@ mod tests {
         assert!(apply_assign_not_sure_batch(&items, "_Duplicates", None, &mut cfg, &mut hashes, &mut history).is_err());
         assert!(apply_assign_not_sure_batch(&items, "bad/name", None, &mut cfg, &mut hashes, &mut history).is_err());
 
-        let (moved, errors, changed) =
+        let (moved, moved_ids, errors, changed) =
             apply_assign_not_sure_batch(&items, "Math", Some("notes"), &mut cfg, &mut hashes, &mut history)
                 .unwrap();
         assert_eq!(moved, 0);
+        assert!(moved_ids.is_empty());
         assert_eq!(errors.len(), 1);
         assert!(!changed);
+    }
+
+    #[test]
+    fn assign_and_undo_moves_batch_track_ids_and_name_failures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let watched = tmp.path().join("Downloads");
+        let dest = tmp.path().join("Library");
+        let not_sure = dest.join("Not sure");
+        std::fs::create_dir_all(&watched).unwrap();
+        std::fs::create_dir_all(&not_sure).unwrap();
+        let mut cfg = AppConfig::with_defaults(vec![watched.clone()], dest.clone());
+        let mut hashes = HashIndex::default();
+        let mut history = HistoryStore::default();
+
+        let src_ok = watched.join("ok.pdf");
+        let ns_ok = not_sure.join("ok.pdf");
+        std::fs::write(&ns_ok, b"ok").unwrap();
+        history.push(HistoryEntry {
+            id: "evt-ok".into(),
+            timestamp_ms: 1000,
+            file_name: "ok.pdf".into(),
+            source_path: src_ok.clone(),
+            destination_path: ns_ok,
+            sha256: String::new(),
+            status: ActionStatus::NeedsReview,
+            reason: "no rule".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            returned_to: None,
+            suggested_folders: Vec::new(),
+            undone_at_ms: None,
+        });
+
+        let ns_conflict = not_sure.join("blocked.pdf");
+        let src_conflict = watched.join("blocked.pdf");
+        std::fs::write(&ns_conflict, b"moved").unwrap();
+        std::fs::write(&src_conflict, b"existing").unwrap();
+        history.push(HistoryEntry {
+            id: "evt-blocked".into(),
+            timestamp_ms: 1000,
+            file_name: "blocked.pdf".into(),
+            source_path: src_conflict,
+            destination_path: ns_conflict,
+            sha256: String::new(),
+            status: ActionStatus::NeedsReview,
+            reason: "no rule".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            returned_to: None,
+            suggested_folders: Vec::new(),
+            undone_at_ms: None,
+        });
+
+        let (moved, moved_ids, assign_errors, _) = apply_assign_not_sure_batch(
+            &[
+                BatchAssignItem {
+                    entry_id: "evt-ok".into(),
+                    file_name: Some("ok.pdf".into()),
+                },
+                BatchAssignItem {
+                    entry_id: "evt-blocked".into(),
+                    file_name: Some("blocked.pdf".into()),
+                },
+            ],
+            "Math",
+            None,
+            &mut cfg,
+            &mut hashes,
+            &mut history,
+        )
+        .unwrap();
+        assert_eq!(moved, 2);
+        assert_eq!(moved_ids, vec!["evt-ok".to_string(), "evt-blocked".to_string()]);
+        assert!(assign_errors.is_empty());
+
+        assert!(apply_undo_moves_batch(&[], &mut cfg, &mut hashes, &mut history).is_err());
+
+        let (undone, undo_errors) =
+            apply_undo_moves_batch(&moved_ids, &mut cfg, &mut hashes, &mut history).unwrap();
+        assert_eq!(undone, 1);
+        assert!(src_ok.is_file());
+        assert_eq!(undo_errors.len(), 1);
+        assert!(undo_errors[0].contains("blocked.pdf"));
     }
 
     #[test]
@@ -3885,7 +4318,9 @@ mod tests {
             undone: false,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         };
         let older_tracked = HistoryEntry {
             id: "evt-older".into(),
@@ -3901,7 +4336,9 @@ mod tests {
             undone: false,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         };
         let disk_ns = vec![
             DiskFileItem {
@@ -3989,7 +4426,9 @@ mod tests {
             undone: true,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         });
         store.push(HistoryEntry {
             id: "evt-undone-large".into(),
@@ -4005,50 +4444,84 @@ mod tests {
             undone: true,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         });
 
-        assert!(should_skip_undone_for_watcher(
-            &store,
-            Path::new(r"c:\users\demo\downloads\notes.pdf"),
-            Some("deadbeef"),
-            None,
-        ));
-        assert!(!should_skip_undone_for_watcher(
-            &store,
-            Path::new(r"C:\Users\demo\Downloads\notes.pdf"),
-            Some("cafebabe"),
-            None,
-        ));
-        assert!(!should_skip_undone_for_watcher(
-            &store,
-            Path::new(r"C:\Users\demo\Downloads\notes.pdf"),
-            None,
-            Some(4_000),
-        ));
-        assert!(should_skip_undone_for_watcher(
-            &store,
-            Path::new(r"C:\Users\demo\Downloads\video.mp4"),
-            None,
-            Some(10_000),
-        ));
-        assert!(!should_skip_undone_for_watcher(
-            &store,
-            Path::new(r"C:\Users\demo\Downloads\video.mp4"),
-            None,
-            Some(10_001),
-        ));
-        assert!(!should_skip_undone_for_watcher(
-            &store,
-            Path::new(r"C:\Users\demo\Downloads\video.mp4"),
-            Some("abc"),
-            Some(9_000),
-        ));
+        let mut index = HashIndex::default();
+        assert_eq!(
+            check_or_record_restored_file(
+                &mut store,
+                &mut index,
+                Path::new(r"c:\users\demo\downloads\notes.pdf"),
+                Some("deadbeef"),
+                None,
+                true,
+            ),
+            RestoredCheck::Skip
+        );
+        assert_eq!(
+            check_or_record_restored_file(
+                &mut store,
+                &mut index,
+                Path::new(r"C:\Users\demo\Downloads\notes.pdf"),
+                Some("cafebabe"),
+                None,
+                true,
+            ),
+            RestoredCheck::Process
+        );
+        assert_eq!(
+            check_or_record_restored_file(
+                &mut store,
+                &mut index,
+                Path::new(r"C:\Users\demo\Downloads\notes.pdf"),
+                None,
+                Some(4_000),
+                true,
+            ),
+            RestoredCheck::Process
+        );
+        assert_eq!(
+            check_or_record_restored_file(
+                &mut store,
+                &mut index,
+                Path::new(r"C:\Users\demo\Downloads\video.mp4"),
+                None,
+                Some(10_000),
+                true,
+            ),
+            RestoredCheck::Skip
+        );
+        assert_eq!(
+            check_or_record_restored_file(
+                &mut store,
+                &mut index,
+                Path::new(r"C:\Users\demo\Downloads\video.mp4"),
+                None,
+                Some(10_001),
+                true,
+            ),
+            RestoredCheck::Process
+        );
+        assert_eq!(
+            check_or_record_restored_file(
+                &mut store,
+                &mut index,
+                Path::new(r"C:\Users\demo\Downloads\video.mp4"),
+                Some("abc"),
+                Some(9_000),
+                true,
+            ),
+            RestoredCheck::Process
+        );
     }
 
     #[test]
     fn watcher_does_not_skip_files_from_recycled_folder() {
         let mut store = HistoryStore::default();
+        let mut index = HashIndex::default();
         store.push(HistoryEntry {
             id: "evt-recycled".into(),
             timestamp_ms: 1000,
@@ -4063,14 +4536,256 @@ mod tests {
             undone: true,
             user_dropped: false,
             from_disk: false,
+            returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         });
-        assert!(!should_skip_undone_for_watcher(
-            &store,
-            Path::new(r"C:\Users\demo\Downloads\notes.pdf"),
-            Some("samehash"),
-            Some(1500),
-        ));
+        assert_eq!(
+            check_or_record_restored_file(
+                &mut store,
+                &mut index,
+                Path::new(r"C:\Users\demo\Downloads\notes.pdf"),
+                Some("samehash"),
+                Some(1500),
+                true,
+            ),
+            RestoredCheck::Process
+        );
+    }
+
+    #[test]
+    fn restored_check_skips_returned_to_numbered_copy() {
+        let mut store = HistoryStore::default();
+        let mut index = HashIndex::default();
+        store.push(HistoryEntry {
+            id: "evt-rev".into(),
+            timestamp_ms: 5_000,
+            file_name: "notes.pdf".into(),
+            source_path: PathBuf::from(r"C:\Users\demo\Downloads\notes.pdf"),
+            destination_path: PathBuf::from(r"C:\Users\demo\Library\School\notes.pdf"),
+            sha256: "hash1".into(),
+            status: ActionStatus::Undone,
+            reason: "restored to Downloads".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: true,
+            user_dropped: false,
+            from_disk: false,
+            returned_to: Some(PathBuf::from(r"C:\Users\demo\Downloads\notes (1).pdf")),
+            suggested_folders: Vec::new(),
+            undone_at_ms: None,
+        });
+        assert_eq!(
+            check_or_record_restored_file(
+                &mut store,
+                &mut index,
+                Path::new(r"C:\Users\demo\Downloads\notes (1).pdf"),
+                Some("hash1"),
+                Some(6_000),
+                true,
+            ),
+            RestoredCheck::Skip
+        );
+        assert_eq!(
+            check_or_record_restored_file(
+                &mut store,
+                &mut index,
+                Path::new(r"C:\Users\demo\Downloads\notes (1).pdf"),
+                Some("different"),
+                Some(4_000),
+                true,
+            ),
+            RestoredCheck::Process
+        );
+    }
+
+    #[test]
+    fn manual_restore_marks_undone_leaves_copy_and_sorts_fresh_download() {
+        let tmp = tempfile::tempdir().unwrap();
+        let downloads = tmp.path().join("Downloads");
+        let school = tmp.path().join("Library").join("School");
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::create_dir_all(&school).unwrap();
+        let src = downloads.join("lecture.pdf");
+        let dest = school.join("lecture.pdf");
+        std::fs::write(&dest, b"lecture-bytes").unwrap();
+
+        let mut store = HistoryStore::default();
+        store.push(HistoryEntry {
+            id: "evt-dry".into(),
+            timestamp_ms: 8_000,
+            file_name: "lecture.pdf".into(),
+            source_path: src.clone(),
+            destination_path: tmp.path().join("Library").join("Missing").join("lecture.pdf"),
+            sha256: "h1".into(),
+            status: ActionStatus::DryRun,
+            reason: "preview".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            returned_to: None,
+            suggested_folders: Vec::new(),
+            undone_at_ms: None,
+        });
+        store.push(HistoryEntry {
+            id: "evt-moved".into(),
+            timestamp_ms: 5_000,
+            file_name: "lecture.pdf".into(),
+            source_path: src.clone(),
+            destination_path: dest.clone(),
+            sha256: "h1".into(),
+            status: ActionStatus::Moved,
+            reason: "matched".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            returned_to: None,
+            suggested_folders: Vec::new(),
+            undone_at_ms: None,
+        });
+        let mut index = HashIndex::default();
+        index.record("h1".into(), dest.clone());
+
+        assert_eq!(
+            check_or_record_restored_file(&mut store, &mut index, &src, Some("h1"), Some(5_001), true),
+            RestoredCheck::Process
+        );
+
+        assert_eq!(
+            check_or_record_restored_file(&mut store, &mut index, &src, Some("h1"), Some(4_000), true),
+            RestoredCheck::Skip
+        );
+        let entry = store.entries.iter().find(|e| e.id == "evt-moved").unwrap();
+        assert!(!entry.undone);
+        let dest_key = normalized_path_key(&dest);
+        assert!(index.matching_keys(|p| p == dest).contains(&dest_key));
+
+        std::fs::rename(&dest, &src).unwrap();
+        assert_eq!(
+            check_or_record_restored_file(&mut store, &mut index, &src, Some("h1"), Some(4_000), false),
+            RestoredCheck::Skip
+        );
+        assert!(!store.entries.iter().find(|e| e.id == "evt-moved").unwrap().undone);
+        assert!(index.matching_keys(|p| p == dest).contains(&dest_key));
+
+        assert_eq!(
+            check_or_record_restored_file(&mut store, &mut index, &src, Some("h1"), Some(4_000), true),
+            RestoredCheck::SkipRecorded
+        );
+        let entry = store.entries.iter().find(|e| e.id == "evt-moved").unwrap();
+        assert!(entry.undone);
+        assert_eq!(entry.status, ActionStatus::Undone);
+        assert_eq!(entry.reason, "you moved it back");
+        assert_eq!(entry.returned_to.as_ref(), Some(&src));
+        assert!(entry.undone_at_ms.is_some());
+        assert!(index.matching_keys(|p| p == dest).is_empty());
+    }
+
+    #[test]
+    fn manual_restore_matches_large_unhashed_file_by_name_and_mtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("Downloads").join("clip (1).mp4");
+        let missing_dest = tmp.path().join("Library").join("Not sure").join("clip (1).mp4");
+        let mut store = HistoryStore::default();
+        let mut index = HashIndex::default();
+        store.push(HistoryEntry {
+            id: "evt-big".into(),
+            timestamp_ms: 9_000,
+            file_name: "clip.mp4".into(),
+            source_path: tmp.path().join("Downloads").join("clip.mp4"),
+            destination_path: missing_dest,
+            sha256: String::new(),
+            status: ActionStatus::NeedsReview,
+            reason: "too large".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            returned_to: None,
+            suggested_folders: Vec::new(),
+            undone_at_ms: None,
+        });
+
+        let other = tmp.path().join("Downloads").join("other.mp4");
+        assert_eq!(
+            check_or_record_restored_file(&mut store, &mut index, &other, None, Some(8_000), true),
+            RestoredCheck::Process
+        );
+        assert_eq!(
+            check_or_record_restored_file(&mut store, &mut index, &src, None, Some(9_001), true),
+            RestoredCheck::Process
+        );
+        assert_eq!(
+            check_or_record_restored_file(&mut store, &mut index, &src, None, Some(9_000), true),
+            RestoredCheck::SkipRecorded
+        );
+        let entry = store.find_mut("evt-big").unwrap();
+        assert!(entry.undone);
+        assert_eq!(entry.reason, "you moved it back");
+        assert_eq!(entry.returned_to.as_ref(), Some(&src));
+    }
+
+    #[test]
+    fn duplicate_with_existing_library_original_is_not_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let downloads = tmp.path().join("Downloads");
+        let school = tmp.path().join("Library").join("School");
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::create_dir_all(&school).unwrap();
+        let orig_src = downloads.join("dup_lecture_A.pdf");
+        let dup_other_name = downloads.join("dup_lecture_B.pdf");
+        let dup_same_name_subdir = downloads.join("Sub").join("dup_lecture_A.pdf");
+        let dest = school.join("dup_lecture_A.pdf");
+        std::fs::write(&dest, b"same-bytes").unwrap();
+
+        let mut store = HistoryStore::default();
+        let mut index = HashIndex::default();
+        store.push(HistoryEntry {
+            id: "evt-orig".into(),
+            timestamp_ms: 5_000,
+            file_name: "dup_lecture_A.pdf".into(),
+            source_path: orig_src,
+            destination_path: dest,
+            sha256: "samehash".into(),
+            status: ActionStatus::Moved,
+            reason: "matched".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            returned_to: None,
+            suggested_folders: Vec::new(),
+            undone_at_ms: None,
+        });
+
+        assert_eq!(
+            check_or_record_restored_file(
+                &mut store,
+                &mut index,
+                &dup_other_name,
+                Some("samehash"),
+                Some(4_000),
+                true,
+            ),
+            RestoredCheck::Process
+        );
+        assert_eq!(
+            check_or_record_restored_file(
+                &mut store,
+                &mut index,
+                &dup_same_name_subdir,
+                Some("samehash"),
+                Some(4_000),
+                true,
+            ),
+            RestoredCheck::Process
+        );
     }
 
     #[test]

@@ -88,6 +88,9 @@ export interface AppConfig {
   first_run_completed: boolean;
   tutorial_completed: boolean;
   shortcut_enabled: boolean;
+  sidebar_collapsed?: boolean;
+  rail_collapsed?: boolean;
+  previous_destination_roots?: string[];
 }
 
 export interface ScanProgress {
@@ -114,6 +117,7 @@ export interface HistoryEntry {
   timestamp_ms: number;
   file_name: string;
   source_path: string;
+  returned_to?: string;
   destination_path: string;
   sha256: string;
   status: ActionStatus;
@@ -121,6 +125,7 @@ export interface HistoryEntry {
   rule_id: string | null;
   duplicate_of: string | null;
   undone: boolean;
+  undone_at_ms?: number | null;
   user_dropped?: boolean;
   from_disk?: boolean;
   suggested_folders?: string[];
@@ -138,6 +143,7 @@ export interface AppSnapshot {
   default_download_dir?: string | null;
   startup_warning?: string | null;
   missing_watched_dirs?: string[];
+  lost_undone_ids?: string[];
 }
 
 export interface SubjectFolderInfo {
@@ -167,6 +173,13 @@ export interface BatchAssignItem {
 export interface BatchAssignResult {
   snapshot: AppSnapshot;
   moved: number;
+  moved_ids: string[];
+  errors: string[];
+}
+
+export interface BatchUndoResult {
+  snapshot: AppSnapshot;
+  undone: number;
   errors: string[];
 }
 
