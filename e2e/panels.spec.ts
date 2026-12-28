@@ -27,6 +27,23 @@ test.describe("Collapsible panels and Iggy fit", () => {
     expect(iggyBox!.x + iggyBox!.width).toBeLessThanOrEqual(railBox!.x + railBox!.width);
     expect(iggyBox!.y + iggyBox!.height).toBeLessThanOrEqual(railBox!.y + railBox!.height);
 
+    const brandCheck = await page.evaluate(() => {
+      const text = document.querySelector(".brand-text");
+      const pill = document.querySelector(".beta-pill");
+      const toggle = document.querySelector(".sidebar-toggle");
+      if (!text || !pill || !toggle) return null;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      return {
+        lines: range.getClientRects().length,
+        pillRight: pill.getBoundingClientRect().right,
+        toggleLeft: toggle.getBoundingClientRect().left,
+      };
+    });
+    expect(brandCheck).not.toBeNull();
+    expect(brandCheck!.lines).toBe(1);
+    expect(brandCheck!.pillRight).toBeLessThanOrEqual(brandCheck!.toggleLeft);
+
     await page.getByRole("button", { name: "Collapse navigation sidebar" }).click();
     await page.getByRole("button", { name: "Collapse status panel" }).click();
     await expect(page.locator(".app-shell")).toHaveClass(/sidebar-collapsed/);
