@@ -153,6 +153,7 @@ fn reconcile_disk_entries(
                 from_disk: true,
                 returned_to: None,
                 suggested_folders: Vec::new(),
+            undone_at_ms: None,
             });
         }
     }
@@ -176,6 +177,7 @@ fn reconcile_disk_entries(
                 from_disk: true,
                 returned_to: None,
                 suggested_folders: Vec::new(),
+            undone_at_ms: None,
             });
         }
     }
@@ -2932,6 +2934,7 @@ fn check_or_record_restored_file(
         entry.undone = true;
         entry.status = ActionStatus::Undone;
         entry.returned_to = Some(path.to_path_buf());
+        entry.undone_at_ms = Some(now_unix_ms());
         entry.reason = "you moved it back".to_string();
         return RestoredCheck::SkipRecorded;
     }
@@ -3944,6 +3947,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         };
         let disk_ns = vec![
             DiskFileItem {
@@ -4130,6 +4134,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         };
         let older_tracked = HistoryEntry {
             id: "evt-older".into(),
@@ -4147,6 +4152,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         };
         let disk_ns = vec![
             DiskFileItem {
@@ -4236,6 +4242,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         });
         store.push(HistoryEntry {
             id: "evt-undone-large".into(),
@@ -4253,6 +4260,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         });
 
         let mut index = HashIndex::default();
@@ -4344,6 +4352,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         });
         assert_eq!(
             check_or_record_restored_file(
@@ -4378,6 +4387,7 @@ mod tests {
             from_disk: false,
             returned_to: Some(PathBuf::from(r"C:\Users\demo\Downloads\notes (1).pdf")),
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         });
         assert_eq!(
             check_or_record_restored_file(
@@ -4431,6 +4441,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         });
         store.push(HistoryEntry {
             id: "evt-moved".into(),
@@ -4448,6 +4459,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         });
         let mut index = HashIndex::default();
         index.record("h1".into(), dest.clone());
@@ -4483,6 +4495,7 @@ mod tests {
         assert_eq!(entry.status, ActionStatus::Undone);
         assert_eq!(entry.reason, "you moved it back");
         assert_eq!(entry.returned_to.as_ref(), Some(&src));
+        assert!(entry.undone_at_ms.is_some());
         assert!(index.matching_keys(|p| p == dest).is_empty());
     }
 
@@ -4509,6 +4522,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         });
 
         let other = tmp.path().join("Downloads").join("other.mp4");
@@ -4561,6 +4575,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         });
 
         assert_eq!(

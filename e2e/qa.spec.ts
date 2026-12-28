@@ -218,7 +218,7 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
 
       // Check Undo row badge duplication bug (status === moved AND undone === true)
       await page.locator("#activity-search").fill("report (1).pdf");
-      const reportRow = page.locator(".activity-row").first();
+      const reportRow = page.locator(".activity-row:not(.is-undo-event)").first();
       await expect(reportRow).toBeVisible();
       const reportRowName = await reportRow.locator(".activity-name").innerText();
       console.log(`[QA CHECK] Collision row displayed name = "${reportRowName}" (expected "report (1).pdf" or collision indicator)`);
@@ -686,7 +686,7 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       expect(fs.existsSync(path.join(QA_LIBRARY, "School", "same_name (1).pdf"))).toBe(true);
 
       await page.locator("#activity-search").fill("same_name.pdf");
-      const rows = page.locator(".activity-row");
+      const rows = page.locator(".activity-row:not(.is-undo-event)");
       await expect(rows).toHaveCount(2);
       await rows.nth(1).getByRole("button", { name: "Undo" }).click();
       await expect(rows.nth(1).locator(".is-undone")).toBeVisible();

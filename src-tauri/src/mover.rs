@@ -725,6 +725,7 @@ where
         from_disk: false,
         returned_to: None,
         suggested_folders,
+        undone_at_ms: None,
     };
     history.push(entry.clone());
     Ok(Some(entry))
@@ -788,6 +789,7 @@ pub fn undo_entry(
     slot.undone = true;
     slot.status = ActionStatus::Undone;
     slot.returned_to = Some(slot.source_path.clone());
+    slot.undone_at_ms = Some(now_unix_ms());
     Ok(slot.clone())
 }
 
@@ -915,6 +917,7 @@ pub fn assign_disk_not_sure_file(
         from_disk: false,
         returned_to: None,
         suggested_folders: Vec::new(),
+        undone_at_ms: None,
     };
     history.push(entry.clone());
     Ok(entry)
@@ -1016,6 +1019,7 @@ pub fn assign_duplicate_file(
         from_disk: false,
         returned_to: None,
         suggested_folders: Vec::new(),
+        undone_at_ms: None,
     };
     history.push(entry.clone());
     Ok(entry)
@@ -1440,6 +1444,7 @@ fn move_files_back(
                 entry.undone = true;
                 entry.status = ActionStatus::Undone;
                 entry.returned_to = Some(target.clone());
+                entry.undone_at_ms = Some(now_unix_ms());
                 entry.reason = if restored_to_original {
                     "restored to original folder".to_string()
                 } else {
@@ -1821,6 +1826,7 @@ where
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         };
         history.push(entry.clone());
         return Ok(Some(entry));
@@ -1871,6 +1877,7 @@ where
         from_disk: false,
         returned_to: None,
         suggested_folders: Vec::new(),
+        undone_at_ms: None,
     };
     history.push(entry.clone());
     Ok(Some(entry))
@@ -2292,6 +2299,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         };
         index.record(syllabus_hash.clone(), math.join("syllabus.pdf"));
         history.push(tracked_math);
@@ -2530,6 +2538,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         });
 
         let err = delete_duplicate_file_with(

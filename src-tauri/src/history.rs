@@ -41,6 +41,8 @@ pub struct HistoryEntry {
     pub suggested_folders: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returned_to: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone_at_ms: Option<u64>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -159,6 +161,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         });
         assert_eq!(store.pending_review_count(), 1);
         store.save(&file).unwrap();
@@ -196,6 +199,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         };
         let id1 = store.next_id();
         let id2 = store.next_id();
@@ -230,6 +234,7 @@ mod tests {
             from_disk: false,
             returned_to: None,
             suggested_folders: Vec::new(),
+            undone_at_ms: None,
         };
         let mut store = HistoryStore::default();
         store.push(entry("found", &hash, "moved manually"));
@@ -242,5 +247,34 @@ mod tests {
         assert!(!missing.contains("found"));
         assert!(missing.contains("other-content"));
         assert!(missing.contains("recycled"));
+    }
+
+    #[test]
+    fn loads_legacy_history_without_undone_at_ms_and_persists_when_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("history.json");
+        let legacy = serde_json::json!({
+            "entries": [{
+                "id": "evt-legacy",
+                "timestamp_ms": 1000,
+                "file_name": "old.pdf",
+                "source_path": "C:/Downloads/old.pdf",
+                "destination_path": "C:/Lib/School/old.pdf",
+                "sha256": "abc",
+                "status": "undone",
+                "reason": "restored to Downloads",
+                "rule_id": null,
+                "duplicate_of": null,
+                "undone": true
+            }]
+        });
+        std::fs::write(&file, legacy.to_string()).unwrap();
+        let mut loaded = HistoryStore::load(&file).unwrap();
+        assert_eq!(loaded.entries[0].undone_at_ms, None);
+
+        loaded.entries[0].undone_at_ms = Some(2500);
+        loaded.save(&file).unwrap();
+        let reloaded = HistoryStore::load(&file).unwrap();
+        assert_eq!(reloaded.entries[0].undone_at_ms, Some(2500));
     }
 }

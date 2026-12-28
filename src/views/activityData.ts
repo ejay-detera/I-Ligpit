@@ -109,3 +109,43 @@ export function pickFolders(
 
   return picked;
 }
+
+export interface ActivityRowItem {
+  key: string;
+  kind: "entry" | "undo";
+  timestampMs: number;
+  entry: HistoryEntry;
+}
+
+export function buildActivityRows(
+  entries: HistoryEntry[],
+  includeUndoEvents: boolean,
+): ActivityRowItem[] {
+  const rows: ActivityRowItem[] = [];
+  for (const entry of entries) {
+    rows.push({
+      key: entry.id,
+      kind: "entry",
+      timestampMs: entry.timestamp_ms,
+      entry,
+    });
+    if (
+      includeUndoEvents &&
+      (entry.undone || entry.status === "undone") &&
+      entry.undone_at_ms != null
+    ) {
+      rows.push({
+        key: `${entry.id}:undo`,
+        kind: "undo",
+        timestampMs: entry.undone_at_ms,
+        entry,
+      });
+    }
+  }
+  rows.sort((a, b) => {
+    if (b.timestampMs !== a.timestampMs) return b.timestampMs - a.timestampMs;
+    if (a.kind !== b.kind) return a.kind === "undo" ? -1 : 1;
+    return 0;
+  });
+  return rows;
+}
