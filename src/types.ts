@@ -122,6 +122,7 @@ export interface HistoryEntry {
   rule_id: string | null;
   duplicate_of: string | null;
   undone: boolean;
+  undone_at_ms?: number | null;
   user_dropped?: boolean;
   from_disk?: boolean;
   suggested_folders?: string[];

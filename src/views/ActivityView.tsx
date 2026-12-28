@@ -9,7 +9,7 @@ import {
   ScanProgress,
   SubjectFolderInfo,
 } from "../types";
-import { pickFolders } from "./activityData";
+import { buildActivityRows, pickFolders } from "./activityData";
 import { ActivityHero } from "./ActivityHero";
 import { fuzzyMatches } from "./search";
 import {
@@ -225,7 +225,12 @@ export function ActivityView({
 
   const selectedReviewCount = visibleSelectedReviewEntries.length;
 
-  const activitySlice = paginate(filteredActivity, activityPage, ACTIVITY_PAGE_SIZE);
+  const activityRows = useMemo(
+    () => buildActivityRows(filteredActivity, activityFilter === "all"),
+    [filteredActivity, activityFilter],
+  );
+
+  const activitySlice = paginate(activityRows, activityPage, ACTIVITY_PAGE_SIZE);
 
   function goToPage(next: number) {
     setActivityPage(next);
@@ -446,7 +451,7 @@ export function ActivityView({
       </div>
 
       <section className="panel panel-activity" data-tour="activity" aria-label="Activity history">
-        {filteredActivity.length === 0 ? (
+        {activityRows.length === 0 ? (
           <div className="empty-state">
             <IconFolder />
             <h2>
@@ -463,18 +468,51 @@ export function ActivityView({
         ) : (
           <>
             <div ref={listRef} className="row-list">
-              {activitySlice.items.map((entry, idx) => {
-                const bucket = dayBucketLabel(entry.timestamp_ms);
+              {activitySlice.items.map((row, idx) => {
+                const entry = row.entry;
+                const bucket = dayBucketLabel(row.timestampMs);
                 const prevBucket =
-                  idx > 0 ? dayBucketLabel(activitySlice.items[idx - 1].timestamp_ms) : null;
+                  idx > 0 ? dayBucketLabel(activitySlice.items[idx - 1].timestampMs) : null;
                 const badge = getFileBadge(entry.file_name);
-                const isReview = entry.status === "needs_review" && !entry.undone;
-                const isSelected = Boolean(selectedActivityIds[entry.id]);
-                const suggested = isReview ? suggestTopicOrCourseKeyword(entry.file_name) : null;
                 const displayName =
                   entry.status !== "dry_run" && entry.destination_path
                     ? baseName(entry.destination_path) || entry.file_name
                     : entry.file_name;
+                if (row.kind === "undo") {
+                  const lost = snapshot?.lost_undone_ids?.includes(entry.id);
+                  const undoLabel = lost
+                    ? "Moved or deleted"
+                    : `Back in ${undoneDestinationInfo(entry.returned_to ?? entry.source_path, watchedDirsList).folderName}`;
+                  return (
+                    <Fragment key={row.key}>
+                      {bucket !== prevBucket && <div className="day-header">{bucket}</div>}
+                      <div className="activity-row is-undo-event">
+                        <div className="activity-left">
+                          <input
+                            type="checkbox"
+                            checked={false}
+                            disabled
+                            aria-label={`Undid ${displayName}`}
+                          />
+                          <span className={`file-badge ${badge.cls}`}>{badge.label}</span>
+                          <span className="activity-name" title={`Undid: ${displayName}`}>
+                            Undid: {displayName}
+                          </span>
+                        </div>
+                        <div className="activity-right">
+                          <span className="activity-dest is-undone" title={entry.reason}>
+                            <span>{undoLabel}</span>
+                          </span>
+                          <span className="activity-time">{formatTime(row.timestampMs)}</span>
+                          <div className="activity-actions" />
+                        </div>
+                      </div>
+                    </Fragment>
+                  );
+                }
+                const isReview = entry.status === "needs_review" && !entry.undone;
+                const isSelected = Boolean(selectedActivityIds[entry.id]);
+                const suggested = isReview ? suggestTopicOrCourseKeyword(entry.file_name) : null;
                 const displayTitle =
                   displayName !== entry.file_name
                     ? `${displayName} (from ${entry.file_name})`
@@ -483,7 +521,7 @@ export function ActivityView({
                 const canUndo = !entry.undone && !entry.from_disk && entry.status !== "dry_run";
                 const isNewMoved = newlyMovedIds.has(entry.id);
                 return (
-                  <Fragment key={entry.id}>
+                  <Fragment key={row.key}>
                     {bucket !== prevBucket && <div className="day-header">{bucket}</div>}
                     <div
                       className={`activity-row ${isSelected ? "is-selected" : ""} ${isNewMoved ? "is-new-moved" : ""}`}

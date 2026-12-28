@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AppSnapshot, HistoryEntry, ScanProgress } from "../types";
-import { heroState, pickFolders } from "./activityData";
+import { buildActivityRows, heroState, pickFolders } from "./activityData";
 
 function makeSnapshot(overrides?: Partial<AppSnapshot["config"]>, missing: string[] = []): AppSnapshot {
   return {
@@ -134,5 +134,38 @@ describe("pickFolders", () => {
   it("works when fewer than 4 folders exist", () => {
     expect(pickFolders([], ["Receipts", "Not sure"], root)).toEqual(["Receipts"]);
     expect(pickFolders([], [], root)).toEqual([]);
+  });
+});
+
+describe("buildActivityRows", () => {
+  it("adds newest-first Undid rows when undone_at_ms is set and omits them when filtered or legacy", () => {
+    const legacy = { ...makeMove("legacy", "Math", "undone", true), timestamp_ms: 100 };
+    const undone = {
+      ...makeMove("restored", "School", "undone", true),
+      timestamp_ms: 200,
+      undone_at_ms: 500,
+    };
+    const active = { ...makeMove("active", "School", "moved", false), timestamp_ms: 300 };
+
+    const allRows = buildActivityRows([active, undone, legacy], true);
+    expect(allRows.map((r) => `${r.kind}:${r.entry.id}`)).toEqual([
+      "undo:restored",
+      "entry:active",
+      "entry:restored",
+      "entry:legacy",
+    ]);
+
+    const tie = {
+      ...makeMove("same-ms", "School", "undone", true),
+      timestamp_ms: 400,
+      undone_at_ms: 400,
+    };
+    expect(buildActivityRows([tie], true).map((r) => r.kind)).toEqual(["undo", "entry"]);
+
+    expect(buildActivityRows([active, undone, legacy], false).map((r) => r.kind)).toEqual([
+      "entry",
+      "entry",
+      "entry",
+    ]);
   });
 });

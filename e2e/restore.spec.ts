@@ -51,6 +51,9 @@ test.describe("Restored files stay where the user put them", () => {
     const page = app.mainPage;
     await page.locator(".activity-row", { hasText: NAME }).getByRole("button", { name: "Undo" }).click();
     await expect.poll(() => fs.existsSync(original)).toBe(true);
+    await expect.soft(
+      page.locator(".activity-row.is-undo-event", { hasText: `Undid: ${NAME}` }),
+    ).toBeVisible();
     await expectStaysPut(page, "Undo");
   });
 
@@ -59,7 +62,10 @@ test.describe("Restored files stay where the user put them", () => {
     await shot(app.mainPage, "40-manual-restore");
     await expectStaysPut(app.mainPage, "Manual restore");
     await expect.soft(
-      app.mainPage.locator(".activity-row", { hasText: NAME }).locator(".is-undone"),
+      app.mainPage.locator(".activity-row:not(.is-undo-event)", { hasText: NAME }).locator(".is-undone"),
+    ).toBeVisible();
+    await expect.soft(
+      app.mainPage.locator(".activity-row.is-undo-event", { hasText: `Undid: ${NAME}` }),
     ).toBeVisible();
   });
 
@@ -72,6 +78,9 @@ test.describe("Restored files stay where the user put them", () => {
     await expect.poll(() => fs.existsSync(original)).toBe(true);
     await page.getByRole("button", { name: "Activity", exact: true }).click();
     await page.getByRole("button", { name: "Resume sorting" }).first().click();
+    await expect.soft(
+      page.locator(".activity-row.is-undo-event", { hasText: `Undid: ${NAME}` }),
+    ).toBeVisible();
     await expectStaysPut(page, "Reverse all");
   });
 });
