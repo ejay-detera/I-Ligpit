@@ -760,7 +760,13 @@ pub fn undo_entry(
             entry.source_path.display()
         )));
     }
-    ensure_within_root(&config.destination_root, &entry.destination_path)?;
+    let known_roots = config.known_destination_roots();
+    let dest_allowed = known_roots
+        .iter()
+        .any(|root| root.exists() && ensure_within_root(root, &entry.destination_path).is_ok());
+    if !dest_allowed {
+        return Err(AppError::path_escape(&entry.destination_path));
+    }
     let source_parent = entry
         .source_path
         .parent()
@@ -771,7 +777,7 @@ pub fn undo_entry(
         }
     } else {
         let mut allowed = config.watched_dirs.clone();
-        allowed.push(config.destination_root.clone());
+        allowed.extend(known_roots);
         let source_allowed = allowed
             .iter()
             .any(|root| root.exists() && ensure_within_root(root, source_parent).is_ok());
@@ -1377,11 +1383,16 @@ fn move_files_back(
     );
     let mut moved = 0usize;
     let mut errors = Vec::new();
-    let dest_root = clean_path(
-        fs::canonicalize(&config.destination_root)
-            .unwrap_or_else(|_| config.destination_root.clone()),
-    );
-    let dest_root_key = normalized_path_key(&dest_root);
+    let dest_roots: Vec<(PathBuf, String)> = config
+        .known_destination_roots()
+        .into_iter()
+        .filter(|r| r.exists())
+        .map(|r| {
+            let canon = clean_path(fs::canonicalize(&r).unwrap_or(r));
+            let key = normalized_path_key(&canon);
+            (canon, key)
+        })
+        .collect();
 
     for src in files {
         let src_canon = match fs::canonicalize(&src).map(clean_path) {
@@ -1391,12 +1402,15 @@ fn move_files_back(
                 continue;
             }
         };
-        if !src_canon.starts_with(&dest_root) {
+        let Some((dest_root, dest_root_key)) = dest_roots
+            .iter()
+            .find(|(root, _)| src_canon.starts_with(root))
+        else {
             errors.push(AppError::path_escape(&src).to_string());
             continue;
-        }
+        };
         let orig_target = if prefer_recorded_source {
-            recorded_source_restore_target(&src_canon, &dest_root_key, config, history)
+            recorded_source_restore_target(&src_canon, dest_root_key, config, history)
         } else {
             None
         };
@@ -1405,7 +1419,7 @@ fn move_files_back(
             Some(p) => p,
             None => match fallback_restore_target(
                 &src_canon,
-                &dest_root,
+                dest_root,
                 base_strip_root,
                 &downloads_canon,
             ) {
@@ -1599,11 +1613,14 @@ fn collect_restorable_files(
     let mut files = Vec::new();
     let mut seen_files = std::collections::HashSet::new();
     let mut seen_dirs = std::collections::HashSet::new();
-    let dest_root_canon = fs::canonicalize(&config.destination_root)
-        .map(clean_path)
-        .unwrap_or_else(|_| clean_path(config.destination_root.clone()));
+    let roots: Vec<PathBuf> = config
+        .known_destination_roots()
+        .into_iter()
+        .filter(|r| r.is_dir())
+        .map(|r| fs::canonicalize(&r).map(clean_path).unwrap_or_else(|_| clean_path(r)))
+        .collect();
 
-    let mut push_file = |candidate: PathBuf| {
+    let mut push_file = |candidate: PathBuf, root_canon: &Path| {
         let Ok(canon) = fs::canonicalize(&candidate).map(clean_path) else {
             return;
         };
@@ -1613,7 +1630,7 @@ fn collect_restorable_files(
         let key = normalized_path_key(&canon);
         if seen_files.insert(key) {
             if let Some(parent) = canon.parent()
-                && parent != dest_root_canon
+                && parent != root_canon
             {
                 seen_dirs.insert(normalized_path_key(parent));
             }
@@ -1621,15 +1638,17 @@ fn collect_restorable_files(
         }
     };
 
-    for app_dir in [config.not_sure_dir(), config.duplicates_dir()] {
-        if !app_dir.is_dir() {
-            continue;
-        }
-        let mut dir_files = Vec::new();
-        let mut _dirs = 0usize;
-        collect_files_recursive(&app_dir, &mut dir_files, &mut _dirs)?;
-        for f in dir_files {
-            push_file(f);
+    for root in &roots {
+        for app_dir in [root.join(NOT_SURE_DIR), root.join(DUPLICATES_DIR)] {
+            if !app_dir.is_dir() {
+                continue;
+            }
+            let mut dir_files = Vec::new();
+            let mut _dirs = 0usize;
+            collect_files_recursive(&app_dir, &mut dir_files, &mut _dirs)?;
+            for f in dir_files {
+                push_file(f, root);
+            }
         }
     }
 
@@ -1640,8 +1659,11 @@ fn collect_restorable_files(
         if !entry.destination_path.is_file() {
             continue;
         }
-        if ensure_within_root(&config.destination_root, &entry.destination_path).is_ok() {
-            push_file(entry.destination_path.clone());
+        if let Some(root) = roots
+            .iter()
+            .find(|r| ensure_within_root(r, &entry.destination_path).is_ok())
+        {
+            push_file(entry.destination_path.clone(), root);
         }
     }
 
@@ -1653,7 +1675,7 @@ pub fn inspect_reverse_all(
     config: &AppConfig,
     history: &HistoryStore,
 ) -> AppResult<ReverseAllInfo> {
-    if !config.destination_root.exists() {
+    if !config.known_destination_roots().iter().any(|r| r.exists()) {
         return Ok(ReverseAllInfo {
             file_count: 0,
             folder_count: 0,
@@ -1684,7 +1706,7 @@ pub fn reverse_all_moves_to_downloads(
             downloads_dir.display()
         )));
     }
-    if !config.destination_root.exists() {
+    if !config.known_destination_roots().iter().any(|r| r.exists()) {
         return Ok(RestoreBatchSummary {
             moved: 0,
             errors: Vec::new(),
@@ -2857,5 +2879,72 @@ mod tests {
             !cfg.destination_root.join("School").exists(),
             "empty School folder created for a failed move must be cleaned up"
         );
+    }
+
+    #[test]
+    fn undo_and_reverse_all_work_after_changing_destination_root() {
+        let (tmp, downloads, mut cfg) = setup_env();
+        cfg.dry_run = false;
+        let old_lib = cfg.destination_root.clone();
+        let new_lib = tmp.path().join("NewLibrary");
+        let outside = tmp.path().join("Outside");
+        fs::create_dir_all(&new_lib).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let src_a = downloads.join("lecture_a.pdf");
+        let src_b = downloads.join("lecture_b.pdf");
+        fs::write(&src_a, b"alpha").unwrap();
+        fs::write(&src_b, b"beta").unwrap();
+        let mut index = HashIndex::default();
+        let mut history = HistoryStore::default();
+        let entry_a = process_file(&src_a, &cfg, &mut index, &mut history, None)
+            .unwrap()
+            .unwrap();
+        let entry_b = process_file(&src_b, &cfg, &mut index, &mut history, None)
+            .unwrap()
+            .unwrap();
+
+        let outside_file = outside.join("stranger.pdf");
+        fs::write(&outside_file, b"stranger").unwrap();
+        history.push(HistoryEntry {
+            id: "evt-outside".into(),
+            timestamp_ms: 1,
+            file_name: "stranger.pdf".into(),
+            source_path: downloads.join("stranger.pdf"),
+            destination_path: outside_file,
+            sha256: String::new(),
+            status: ActionStatus::Moved,
+            reason: "bad".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            returned_to: None,
+            suggested_folders: Vec::new(),
+            undone_at_ms: None,
+        });
+
+        cfg.set_destination_root_with_drive_check(&new_lib, |_| true)
+            .unwrap();
+        assert_eq!(cfg.previous_destination_roots, vec![old_lib]);
+
+        undo_entry(&entry_a.id, &cfg, &mut index, &mut history).unwrap();
+        assert!(src_a.is_file());
+        assert!(!entry_a.destination_path.exists());
+
+        assert!(matches!(
+            undo_entry("evt-outside", &cfg, &mut index, &mut history),
+            Err(AppError::PathEscape(_))
+        ));
+
+        let info = inspect_reverse_all(&downloads, &cfg, &history).unwrap();
+        assert_eq!(info.file_count, 1);
+        let summary = reverse_all_moves_to_downloads(&downloads, &cfg, &mut index, &mut history)
+            .unwrap();
+        assert_eq!(summary.moved, 1);
+        assert!(summary.errors.is_empty());
+        assert!(src_b.is_file());
+        assert!(!entry_b.destination_path.exists());
     }
 }

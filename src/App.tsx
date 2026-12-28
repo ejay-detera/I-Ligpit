@@ -593,6 +593,31 @@ export default function App() {
     }
   }
 
+  async function handleChangeDestinationRoot() {
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Choose where I-Ligpit saves sorted files",
+      });
+      if (!picked || typeof picked !== "string") return;
+      setBusyId("change-dest");
+      const snap = await invoke<AppSnapshot>("set_destination_root", { path: picked });
+      applySnapshot(snap);
+      if (sameWinPath(snap.config.destination_root, picked)) {
+        setInfoNotice(`Sorted library updated to ${snap.config.destination_root}`);
+      } else {
+        setInfoNotice(
+          `Folder was not empty, so I-Ligpit created and selected ${snap.config.destination_root}`,
+        );
+      }
+    } catch (err) {
+      pushError(err);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function handleAddWatchedFolder(selectAfter = false) {
     setWatchedError(null);
     try {
@@ -1093,6 +1118,7 @@ export default function App() {
                 onSelectScanSource={setSelectedScanSource}
                 onAddWatchedFolder={() => void handleAddWatchedFolder(true)}
                 onResetWatchedDirs={() => void handleResetWatchedDirs()}
+                onChangeDestinationRoot={() => void handleChangeDestinationRoot()}
                 onScanNow={() => void handleScanNow(false)}
                 onResumeSorting={togglePause}
                 onEnableAutoMove={() =>

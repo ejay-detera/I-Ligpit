@@ -86,6 +86,7 @@ interface ActivityViewProps {
   onSelectScanSource: (val: string) => void;
   onAddWatchedFolder: () => void;
   onResetWatchedDirs: () => void;
+  onChangeDestinationRoot: () => void;
   onScanNow: () => void;
   onResumeSorting: () => void;
   onEnableAutoMove: () => void;
@@ -120,6 +121,7 @@ export function ActivityView({
   onSelectScanSource,
   onAddWatchedFolder,
   onResetWatchedDirs,
+  onChangeDestinationRoot,
   onScanNow,
   onResumeSorting,
   onEnableAutoMove,
@@ -370,9 +372,11 @@ export function ActivityView({
         defaultDownloadDir={defaultDownloadDir}
         activeScanSource={activeScanSource}
         isDefaultWatchedOnly={isDefaultWatchedOnly}
+        destRoot={destRoot}
         onSelectScanSource={onSelectScanSource}
         onAddWatchedFolder={onAddWatchedFolder}
         onResetWatchedDirs={onResetWatchedDirs}
+        onChangeDestinationRoot={onChangeDestinationRoot}
         onScanNow={onScanNow}
         onResumeSorting={onResumeSorting}
         onEnableAutoMove={onEnableAutoMove}
