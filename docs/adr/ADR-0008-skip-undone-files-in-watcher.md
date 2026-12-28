@@ -1,6 +1,6 @@
 ---
 id: ADR-0008
-status: accepted
+status: superseded
 date: 2026-12-26
 deciders: [ejay-detera]
 scope: [src-tauri/src/lib.rs, src-tauri/src/mover.rs]

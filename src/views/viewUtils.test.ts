@@ -96,7 +96,7 @@ describe("undoneDestinationInfo", () => {
     const exact = undoneDestinationInfo("C:\\Users\\demo\\Downloads\\notes.pdf", watched);
     expect(exact.folderName).toBe("Downloads");
     expect(exact.isWatched).toBe(true);
-    expect(exact.tooltip).toBe("This went back to Downloads. Press Scan now to sort it again.");
+    expect(exact.tooltip).toBe("This went back to Downloads. To sort it again, drop it on Iggy.");
 
     const nested = undoneDestinationInfo("c:/users/demo/downloads/Week 1/notes.pdf", watched);
     expect(nested.folderName).toBe("Week 1");
@@ -105,11 +105,11 @@ describe("undoneDestinationInfo", () => {
     const prefixTrap = undoneDestinationInfo("C:\\Users\\demo\\Downloads2\\notes.pdf", watched);
     expect(prefixTrap.folderName).toBe("Downloads2");
     expect(prefixTrap.isWatched).toBe(false);
-    expect(prefixTrap.tooltip).toBe("This went back to Downloads2. Drop it on Iggy to sort it again.");
+    expect(prefixTrap.tooltip).toBe("This went back to Downloads2. To sort it again, drop it on Iggy.");
 
     const desktop = undoneDestinationInfo("C:\\Users\\demo\\Desktop\\drop.pdf", watched);
     expect(desktop.folderName).toBe("Desktop");
     expect(desktop.isWatched).toBe(false);
-    expect(desktop.tooltip).toBe("This went back to Desktop. Drop it on Iggy to sort it again.");
+    expect(desktop.tooltip).toBe("This went back to Desktop. To sort it again, drop it on Iggy.");
   });
 });
