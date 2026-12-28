@@ -8,6 +8,8 @@ import {
   BrandMark,
   IconAlert,
   IconCheck,
+  IconChevronLeft,
+  IconChevronRight,
   IconClock,
   IconClose,
   IconCopy,
@@ -701,18 +703,56 @@ export default function App() {
     );
   };
 
+  const sidebarCollapsed = Boolean(snapshot?.config.sidebar_collapsed);
+  const railCollapsed = Boolean(snapshot?.config.rail_collapsed);
+
+  const toggleSidebar = () => {
+    if (!snapshot) return;
+    void runCommand("panel-layout", () =>
+      invoke<AppSnapshot>("set_panel_layout", {
+        sidebarCollapsed: !sidebarCollapsed,
+        railCollapsed,
+      }),
+    );
+  };
+
+  const toggleRail = () => {
+    if (!snapshot) return;
+    void runCommand("panel-layout", () =>
+      invoke<AppSnapshot>("set_panel_layout", {
+        sidebarCollapsed,
+        railCollapsed: !railCollapsed,
+      }),
+    );
+  };
+
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${railCollapsed ? "rail-collapsed" : ""}`}
+    >
       <aside className="sidebar" aria-label="Main navigation">
         <div className="brand">
-          <BrandMark className="brand-mark" />
-          <span>I-Ligpit</span>
-          <span className="beta-pill">Beta</span>
+          <div className="brand-id">
+            <BrandMark className="brand-mark" />
+            <span className="brand-text">I-Ligpit</span>
+            <span className="beta-pill">Beta</span>
+          </div>
+          <button
+            type="button"
+            className="panel-toggle-btn sidebar-toggle"
+            aria-label={sidebarCollapsed ? "Expand navigation sidebar" : "Collapse navigation sidebar"}
+            aria-expanded={!sidebarCollapsed}
+            title={sidebarCollapsed ? "Expand navigation sidebar" : "Collapse navigation sidebar"}
+            onClick={toggleSidebar}
+          >
+            {sidebarCollapsed ? <IconChevronRight /> : <IconChevronLeft />}
+          </button>
         </div>
 
         <nav className="nav">
           <button
             type="button"
+            title="Activity"
             className={`nav-item ${view === "activity" ? "active" : ""}`}
             onClick={() => setView("activity")}
           >
@@ -724,6 +764,7 @@ export default function App() {
 
           <button
             type="button"
+            title="Needs review"
             data-tour="needs-you"
             className={`nav-item ${view === "review" ? "active" : ""}`}
             onClick={() => setView("review")}
@@ -739,6 +780,7 @@ export default function App() {
 
           <button
             type="button"
+            title="Duplicates"
             data-tour="needs-you"
             className={`nav-item ${view === "duplicates" ? "active" : ""}`}
             onClick={() => setView("duplicates")}
@@ -754,6 +796,7 @@ export default function App() {
 
           <button
             type="button"
+            title="Subject rules"
             data-tour="rules"
             className={`nav-item ${view === "rules" ? "active" : ""}`}
             onClick={() => setView("rules")}
@@ -766,6 +809,7 @@ export default function App() {
 
           <button
             type="button"
+            title="Settings"
             className={`nav-item ${view === "settings" ? "active" : ""}`}
             onClick={() => setView("settings")}
           >
@@ -1491,6 +1535,8 @@ export default function App() {
         reviewEntries={reviewEntries}
         busyId={busyId}
         hopping={railHopping}
+        collapsed={railCollapsed}
+        onToggleCollapse={toggleRail}
         onHopEnd={() => setRailHopping(false)}
         onTogglePause={togglePause}
         onOpenReview={() => setView("review")}

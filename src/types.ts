@@ -88,6 +88,8 @@ export interface AppConfig {
   first_run_completed: boolean;
   tutorial_completed: boolean;
   shortcut_enabled: boolean;
+  sidebar_collapsed?: boolean;
+  rail_collapsed?: boolean;
 }
 
 export interface ScanProgress {

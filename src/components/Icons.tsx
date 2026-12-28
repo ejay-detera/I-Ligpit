@@ -248,3 +248,19 @@ export function IconInfo({ className }: IconProps) {
     </svg>
   );
 }
+
+export function IconChevronLeft({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="m15 18-6-6 6-6" />
+    </svg>
+  );
+}
+
+export function IconChevronRight({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="m9 18 6-6-6-6" />
+    </svg>
+  );
+}
