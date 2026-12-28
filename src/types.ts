@@ -170,6 +170,13 @@ export interface BatchAssignItem {
 export interface BatchAssignResult {
   snapshot: AppSnapshot;
   moved: number;
+  moved_ids: string[];
+  errors: string[];
+}
+
+export interface BatchUndoResult {
+  snapshot: AppSnapshot;
+  undone: number;
   errors: string[];
 }
 

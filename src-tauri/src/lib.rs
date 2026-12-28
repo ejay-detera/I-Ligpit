@@ -216,6 +216,14 @@ pub struct BatchAssignItem {
 pub struct BatchAssignResult {
     pub snapshot: AppSnapshot,
     pub moved: usize,
+    pub moved_ids: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchUndoResult {
+    pub snapshot: AppSnapshot,
+    pub undone: usize,
     pub errors: Vec<String>,
 }
 
@@ -2240,7 +2248,7 @@ fn apply_assign_not_sure_batch(
     config: &mut AppConfig,
     hash_index: &mut HashIndex,
     history: &mut HistoryStore,
-) -> AppResult<(usize, Vec<String>, bool)> {
+) -> AppResult<(usize, Vec<String>, Vec<String>, bool)> {
     if items.is_empty() {
         return Err(AppError::HistoryEntryNotFound(
             "Select at least one file to move.".to_string(),
@@ -2264,7 +2272,7 @@ fn apply_assign_not_sure_batch(
             "Choose a subject folder instead of '{clean_folder}'."
         )));
     }
-    let mut moved = 0usize;
+    let mut moved_ids = Vec::new();
     let mut errors = Vec::new();
     for item in items {
         let res = if let Some(stripped) = item.entry_id.strip_prefix("disk-review-") {
@@ -2280,17 +2288,82 @@ fn apply_assign_not_sure_batch(
             mover::assign_not_sure_file(&item.entry_id, &clean_folder, config, hash_index, history)
         };
         match res {
-            Ok(_) => moved += 1,
+            Ok(entry) => moved_ids.push(entry.id),
             Err(err) => errors.push(err.to_string()),
         }
     }
+    let moved = moved_ids.len();
     let mut config_changed = false;
     if moved > 0
         && let Some(kw) = learn_keyword.map(str::trim).filter(|s| !s.is_empty())
     {
         config_changed = config.learn_keyword_for_folder(&clean_folder, kw)?;
     }
-    Ok((moved, errors, config_changed))
+    Ok((moved, moved_ids, errors, config_changed))
+}
+
+fn apply_undo_moves_batch(
+    entry_ids: &[String],
+    config: &mut AppConfig,
+    hash_index: &mut HashIndex,
+    history: &mut HistoryStore,
+) -> AppResult<(usize, Vec<String>)> {
+    if entry_ids.is_empty() {
+        return Err(AppError::HistoryEntryNotFound(
+            "Select at least one file to undo.".to_string(),
+        ));
+    }
+    let mut seen = HashSet::new();
+    let mut undone = 0usize;
+    let mut errors = Vec::new();
+    for id in entry_ids {
+        if !seen.insert(id.as_str()) {
+            continue;
+        }
+        let label = history
+            .entries
+            .iter()
+            .find(|e| e.id == *id)
+            .map(|e| e.file_name.clone())
+            .unwrap_or_else(|| id.clone());
+        match mover::undo_entry(id, config, hash_index, history) {
+            Ok(_) => undone += 1,
+            Err(err) => errors.push(format!("{label}: {err}")),
+        }
+    }
+    Ok((undone, errors))
+}
+
+#[tauri::command]
+fn undo_moves_batch(
+    entry_ids: Vec<String>,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> AppResult<BatchUndoResult> {
+    require_main_window(&window)?;
+    let (undone, errors, snap, mui) = {
+        let mut guard = lock_state(&state)?;
+        let CoreState {
+            config,
+            hash_index,
+            history,
+            ..
+        } = &mut *guard;
+        let (undone, errors) = apply_undo_moves_batch(&entry_ids, config, hash_index, history)?;
+        if undone > 0 {
+            guard.persist_runtime()?;
+        }
+        (undone, errors, guard.snapshot(&app)?, guard.mascot_ui_state())
+    };
+    if undone > 0 {
+        broadcast_state(&app, &snap, &mui);
+    }
+    Ok(BatchUndoResult {
+        snapshot: snap,
+        undone,
+        errors,
+    })
 }
 
 #[tauri::command]
@@ -2303,7 +2376,7 @@ fn assign_not_sure_batch(
     state: State<'_, ManagedState>,
 ) -> AppResult<BatchAssignResult> {
     require_main_window(&window)?;
-    let (moved, errors, snap, mui) = {
+    let (moved, moved_ids, errors, snap, mui) = {
         let mut guard = lock_state(&state)?;
         let CoreState {
             config,
@@ -2311,7 +2384,7 @@ fn assign_not_sure_batch(
             history,
             ..
         } = &mut *guard;
-        let (moved, errors, config_changed) = apply_assign_not_sure_batch(
+        let (moved, moved_ids, errors, config_changed) = apply_assign_not_sure_batch(
             &items,
             &folder_name,
             learn_keyword.as_deref(),
@@ -2325,7 +2398,7 @@ fn assign_not_sure_batch(
         if config_changed {
             guard.persist_config()?;
         }
-        (moved, errors, guard.snapshot(&app)?, guard.mascot_ui_state())
+        (moved, moved_ids, errors, guard.snapshot(&app)?, guard.mascot_ui_state())
     };
     if moved > 0 {
         broadcast_state(&app, &snap, &mui);
@@ -2333,6 +2406,7 @@ fn assign_not_sure_batch(
     Ok(BatchAssignResult {
         snapshot: snap,
         moved,
+        moved_ids,
         errors,
     })
 }
@@ -3903,6 +3977,7 @@ pub fn run() {
             undo_move,
             assign_not_sure_file,
             assign_not_sure_batch,
+        undo_moves_batch,
             assign_duplicate_file,
             delete_duplicate_file,
             set_destination_root,
@@ -4069,12 +4144,102 @@ mod tests {
         assert!(apply_assign_not_sure_batch(&items, "_Duplicates", None, &mut cfg, &mut hashes, &mut history).is_err());
         assert!(apply_assign_not_sure_batch(&items, "bad/name", None, &mut cfg, &mut hashes, &mut history).is_err());
 
-        let (moved, errors, changed) =
+        let (moved, moved_ids, errors, changed) =
             apply_assign_not_sure_batch(&items, "Math", Some("notes"), &mut cfg, &mut hashes, &mut history)
                 .unwrap();
         assert_eq!(moved, 0);
+        assert!(moved_ids.is_empty());
         assert_eq!(errors.len(), 1);
         assert!(!changed);
+    }
+
+    #[test]
+    fn assign_and_undo_moves_batch_track_ids_and_name_failures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let watched = tmp.path().join("Downloads");
+        let dest = tmp.path().join("Library");
+        let not_sure = dest.join("Not sure");
+        std::fs::create_dir_all(&watched).unwrap();
+        std::fs::create_dir_all(&not_sure).unwrap();
+        let mut cfg = AppConfig::with_defaults(vec![watched.clone()], dest.clone());
+        let mut hashes = HashIndex::default();
+        let mut history = HistoryStore::default();
+
+        let src_ok = watched.join("ok.pdf");
+        let ns_ok = not_sure.join("ok.pdf");
+        std::fs::write(&ns_ok, b"ok").unwrap();
+        history.push(HistoryEntry {
+            id: "evt-ok".into(),
+            timestamp_ms: 1000,
+            file_name: "ok.pdf".into(),
+            source_path: src_ok.clone(),
+            destination_path: ns_ok,
+            sha256: String::new(),
+            status: ActionStatus::NeedsReview,
+            reason: "no rule".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            returned_to: None,
+            suggested_folders: Vec::new(),
+            undone_at_ms: None,
+        });
+
+        let ns_conflict = not_sure.join("blocked.pdf");
+        let src_conflict = watched.join("blocked.pdf");
+        std::fs::write(&ns_conflict, b"moved").unwrap();
+        std::fs::write(&src_conflict, b"existing").unwrap();
+        history.push(HistoryEntry {
+            id: "evt-blocked".into(),
+            timestamp_ms: 1000,
+            file_name: "blocked.pdf".into(),
+            source_path: src_conflict,
+            destination_path: ns_conflict,
+            sha256: String::new(),
+            status: ActionStatus::NeedsReview,
+            reason: "no rule".into(),
+            rule_id: None,
+            duplicate_of: None,
+            undone: false,
+            user_dropped: false,
+            from_disk: false,
+            returned_to: None,
+            suggested_folders: Vec::new(),
+            undone_at_ms: None,
+        });
+
+        let (moved, moved_ids, assign_errors, _) = apply_assign_not_sure_batch(
+            &[
+                BatchAssignItem {
+                    entry_id: "evt-ok".into(),
+                    file_name: Some("ok.pdf".into()),
+                },
+                BatchAssignItem {
+                    entry_id: "evt-blocked".into(),
+                    file_name: Some("blocked.pdf".into()),
+                },
+            ],
+            "Math",
+            None,
+            &mut cfg,
+            &mut hashes,
+            &mut history,
+        )
+        .unwrap();
+        assert_eq!(moved, 2);
+        assert_eq!(moved_ids, vec!["evt-ok".to_string(), "evt-blocked".to_string()]);
+        assert!(assign_errors.is_empty());
+
+        assert!(apply_undo_moves_batch(&[], &mut cfg, &mut hashes, &mut history).is_err());
+
+        let (undone, undo_errors) =
+            apply_undo_moves_batch(&moved_ids, &mut cfg, &mut hashes, &mut history).unwrap();
+        assert_eq!(undone, 1);
+        assert!(src_ok.is_file());
+        assert_eq!(undo_errors.len(), 1);
+        assert!(undo_errors[0].contains("blocked.pdf"));
     }
 
     #[test]

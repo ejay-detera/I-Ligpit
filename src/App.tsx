@@ -30,6 +30,7 @@ import {
   isRetryable,
   NEEDS_REVIEW_TOAST_ID,
   NewToast,
+  ToastAction,
   ToastItem,
   toastLifetimeMs,
 } from "./components/toasts";
@@ -39,6 +40,7 @@ import {
   AppErrorPayload,
   AppSnapshot,
   BatchAssignResult,
+  BatchUndoResult,
   formatIpcError,
   HistoryEntry,
   ipcErrorKind,
@@ -201,9 +203,9 @@ export default function App() {
   );
 
   const setInfoNotice = useCallback(
-    (msg: string | null) => {
+    (msg: string | null, action?: ToastAction) => {
       if (msg) {
-        pushToast({ kind: "success", text: msg });
+        pushToast({ kind: "success", text: msg, action });
       }
     },
     [pushToast],
@@ -260,6 +262,36 @@ export default function App() {
       setSnapshot(next);
     },
     [markMovedRowHighlight],
+  );
+
+  const handleUndoBatch = useCallback(
+    async (entryIds: string[]) => {
+      if (entryIds.length === 0) return;
+      setBusyId("batch-undo");
+      setBannerError(null);
+      try {
+        const res = await invoke<BatchUndoResult>("undo_moves_batch", { entryIds });
+        applySnapshot(res.snapshot);
+        if (res.undone > 0) {
+          pushToast({
+            kind: "success",
+            text: `Undid ${res.undone} file${res.undone === 1 ? "" : "s"}.`,
+          });
+        }
+        if (res.errors.length > 0) {
+          const msg =
+            res.undone > 0
+              ? `Undid ${res.undone}, failed ${res.errors.length}: ${res.errors.join(" | ")}`
+              : `Failed to undo: ${res.errors.join(" | ")}`;
+          setBannerError(msg);
+        }
+      } catch (err) {
+        setBannerError(formatIpcError(err));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [applySnapshot, pushToast, setBannerError],
   );
 
   useEffect(() => {
@@ -548,6 +580,9 @@ export default function App() {
       setCreateFolderModal(null);
       setInfoNotice(
         `Created ${cleanName}/ and moved ${res.moved} file${res.moved === 1 ? "" : "s"}${learnKw ? ` (rule saved for "${learnKw}")` : ""}.`,
+        res.moved_ids.length > 0
+          ? { label: "Undo", onClick: () => void handleUndoBatch(res.moved_ids) }
+          : undefined,
       );
     } catch (err) {
       setCreateFolderError(formatIpcError(err));
@@ -1028,6 +1063,7 @@ export default function App() {
                 onRunCommand={runCommand}
                 onOpenCreateFolderModal={openCreateFolderModal}
                 onSaveRuleFromSelection={handleSaveRuleFromSelection}
+                onUndoBatch={handleUndoBatch}
                 onScrollTop={() => {
                   if (mainRef.current) mainRef.current.scrollTop = 0;
                 }}
@@ -1048,6 +1084,7 @@ export default function App() {
                 onReveal={handleReveal}
                 onRunCommand={runCommand}
                 onOpenCreateFolderModal={openCreateFolderModal}
+                onUndoBatch={handleUndoBatch}
                 onScrollTop={() => {
                   if (mainRef.current) mainRef.current.scrollTop = 0;
                 }}
@@ -1066,6 +1103,7 @@ export default function App() {
                 onReveal={handleReveal}
                 onRunCommand={runCommand}
                 onOpenCreateFolderModal={openCreateFolderModal}
+                onUndoBatch={handleUndoBatch}
                 onScrollTop={() => {
                   if (mainRef.current) mainRef.current.scrollTop = 0;
                 }}
