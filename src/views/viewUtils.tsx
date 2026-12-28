@@ -307,9 +307,7 @@ export function undoneDestinationInfo(
         (parentLower === wLower || parentLower.startsWith(`${wLower}\\`))
       );
     });
-  const tooltip = isWatched
-    ? `This went back to ${folderName}. Press Scan now to sort it again.`
-    : `This went back to ${folderName}. Drop it on Iggy to sort it again.`;
+  const tooltip = `This went back to ${folderName}. To sort it again, drop it on Iggy.`;
   return { folderName, isWatched, tooltip };
 }
 

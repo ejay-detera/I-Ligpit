@@ -231,7 +231,7 @@ test.describe("I-Ligpit QA (real isolated Tauri WebView2)", () => {
       await infoIcon.hover();
       await expect(reportRow.locator(".info-tip")).toBeVisible();
       await expect(reportRow.locator(".info-tip")).toContainText(
-        "This went back to watched. Press Scan now to sort it again.",
+        "This went back to watched. To sort it again, drop it on Iggy.",
       );
       await page.waitForTimeout(400);
       const schoolCountAfterUndo = await page.locator(".folder-card", { hasText: "School" }).locator(".folder-count").innerText();
