@@ -228,6 +228,13 @@ pub(crate) fn has_git_ancestor(dir: &Path) -> bool {
     dir.ancestors().any(|ancestor| ancestor.join(".git").exists())
 }
 
+fn canonical_root_key(path: &Path) -> String {
+    let resolved = fs::canonicalize(path)
+        .map(crate::mover::clean_path)
+        .unwrap_or_else(|_| crate::mover::clean_path(path.to_path_buf()));
+    normalized_path_key(&resolved)
+}
+
 impl AppConfig {
     pub fn with_defaults(watched_dirs: Vec<PathBuf>, destination_root: PathBuf) -> Self {
         Self {
@@ -306,7 +313,7 @@ impl AppConfig {
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for root in std::iter::once(&self.destination_root).chain(self.previous_destination_roots.iter()) {
-            let key = normalized_path_key(root);
+            let key = canonical_root_key(root);
             if seen.insert(key) {
                 out.push(root.clone());
             }
@@ -359,12 +366,17 @@ impl AppConfig {
         };
         let prev = self.destination_root.clone();
         let prev_history = self.previous_destination_roots.clone();
-        let resolved_key = normalized_path_key(&resolved);
-        let prev_key = normalized_path_key(&prev);
+        let resolved_key = canonical_root_key(&resolved);
+        let prev_canon = fs::canonicalize(&prev)
+            .map(crate::mover::clean_path)
+            .unwrap_or_else(|_| crate::mover::clean_path(prev.clone()));
+        let prev_key = normalized_path_key(&prev_canon);
         if resolved_key != prev_key {
-            self.previous_destination_roots
-                .retain(|p| normalized_path_key(p) != resolved_key && normalized_path_key(p) != prev_key);
-            self.previous_destination_roots.push(prev.clone());
+            self.previous_destination_roots.retain(|p| {
+                let k = canonical_root_key(p);
+                k != resolved_key && k != prev_key
+            });
+            self.previous_destination_roots.push(prev_canon);
         }
         self.destination_root = resolved.clone();
         if let Err(err) = self.ensure_system_dirs() {
@@ -1283,12 +1295,12 @@ mod tests {
         let resolved2 = cfg.set_destination_root_with_drive_check(&lib2, |_| true).unwrap();
         assert_eq!(cfg.destination_root, resolved2);
         assert_eq!(cfg.previous_destination_roots.len(), 1);
-        assert_eq!(normalized_path_key(&cfg.previous_destination_roots[0]), normalized_path_key(&lib1));
+        assert_eq!(canonical_root_key(&cfg.previous_destination_roots[0]), canonical_root_key(&lib1));
 
         let resolved1 = cfg.set_destination_root_with_drive_check(&lib1, |_| true).unwrap();
-        assert_eq!(normalized_path_key(&cfg.destination_root), normalized_path_key(&resolved1));
+        assert_eq!(canonical_root_key(&cfg.destination_root), canonical_root_key(&resolved1));
         assert_eq!(cfg.previous_destination_roots.len(), 1);
-        assert_eq!(normalized_path_key(&cfg.previous_destination_roots[0]), normalized_path_key(&resolved2));
+        assert_eq!(canonical_root_key(&cfg.previous_destination_roots[0]), canonical_root_key(&resolved2));
         assert_eq!(cfg.known_destination_roots().len(), 2);
     }
 }

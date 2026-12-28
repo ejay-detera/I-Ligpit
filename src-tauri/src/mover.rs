@@ -2927,7 +2927,8 @@ mod tests {
 
         cfg.set_destination_root_with_drive_check(&new_lib, |_| true)
             .unwrap();
-        assert_eq!(cfg.previous_destination_roots, vec![old_lib]);
+        let expected_old = fs::canonicalize(&old_lib).map(clean_path).unwrap_or(old_lib);
+        assert_eq!(cfg.previous_destination_roots, vec![expected_old]);
 
         undo_entry(&entry_a.id, &cfg, &mut index, &mut history).unwrap();
         assert!(src_a.is_file());
