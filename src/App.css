@@ -906,6 +906,27 @@ input[type="checkbox"]:disabled {
   margin-top: 14px;
 }
 
+.hero-dest {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 0;
+  font-size: 0.78125rem;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.hero-dest strong {
+  color: var(--on-blue);
+  font-weight: 600;
+}
+
+.hero-dest-change {
+  color: var(--on-blue);
+  font-size: inherit;
+  text-decoration: underline;
+}
+
 .hero .btn {
   background: rgba(14, 20, 32, 0.35);
   border-color: var(--glass-border);

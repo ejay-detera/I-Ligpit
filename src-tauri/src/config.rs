@@ -122,6 +122,8 @@ pub struct AppConfig {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub rail_collapsed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_destination_roots: Vec<PathBuf>,
 }
 
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
@@ -226,6 +228,13 @@ pub(crate) fn has_git_ancestor(dir: &Path) -> bool {
     dir.ancestors().any(|ancestor| ancestor.join(".git").exists())
 }
 
+fn canonical_root_key(path: &Path) -> String {
+    let resolved = fs::canonicalize(path)
+        .map(crate::mover::clean_path)
+        .unwrap_or_else(|_| crate::mover::clean_path(path.to_path_buf()));
+    normalized_path_key(&resolved)
+}
+
 impl AppConfig {
     pub fn with_defaults(watched_dirs: Vec<PathBuf>, destination_root: PathBuf) -> Self {
         Self {
@@ -241,6 +250,7 @@ impl AppConfig {
             auto_watch_screenshots: false,
             sidebar_collapsed: false,
             rail_collapsed: false,
+            previous_destination_roots: Vec::new(),
         }
     }
 
@@ -299,6 +309,18 @@ impl AppConfig {
         Ok(updated)
     }
 
+    pub fn known_destination_roots(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for root in std::iter::once(&self.destination_root).chain(self.previous_destination_roots.iter()) {
+            let key = canonical_root_key(root);
+            if seen.insert(key) {
+                out.push(root.clone());
+            }
+        }
+        out
+    }
+
     pub fn set_destination_root(&mut self, dir: &Path) -> AppResult<PathBuf> {
         self.set_destination_root_with_drive_check(dir, crate::mover::is_fixed_local_drive)
     }
@@ -343,9 +365,23 @@ impl AppConfig {
             canon
         };
         let prev = self.destination_root.clone();
+        let prev_history = self.previous_destination_roots.clone();
+        let resolved_key = canonical_root_key(&resolved);
+        let prev_canon = fs::canonicalize(&prev)
+            .map(crate::mover::clean_path)
+            .unwrap_or_else(|_| crate::mover::clean_path(prev.clone()));
+        let prev_key = normalized_path_key(&prev_canon);
+        if resolved_key != prev_key {
+            self.previous_destination_roots.retain(|p| {
+                let k = canonical_root_key(p);
+                k != resolved_key && k != prev_key
+            });
+            self.previous_destination_roots.push(prev_canon);
+        }
         self.destination_root = resolved.clone();
         if let Err(err) = self.ensure_system_dirs() {
             self.destination_root = prev;
+            self.previous_destination_roots = prev_history;
             return Err(err);
         }
         Ok(resolved)
@@ -1243,5 +1279,28 @@ mod tests {
         assert!(save_panel_layout(&mut cfg, &blocker.join("config.json"), false, false).is_err());
         assert!(cfg.sidebar_collapsed);
         assert!(cfg.rail_collapsed);
+    }
+
+    #[test]
+    fn set_destination_root_tracks_previous_roots_without_duplicates() {
+        let tmp = tempdir().unwrap();
+        let watched = tmp.path().join("Downloads");
+        let lib1 = tmp.path().join("Lib1");
+        let lib2 = tmp.path().join("Lib2");
+        fs::create_dir_all(&watched).unwrap();
+        fs::create_dir_all(&lib1).unwrap();
+        fs::create_dir_all(&lib2).unwrap();
+
+        let mut cfg = AppConfig::with_defaults(vec![watched], lib1.clone());
+        let resolved2 = cfg.set_destination_root_with_drive_check(&lib2, |_| true).unwrap();
+        assert_eq!(cfg.destination_root, resolved2);
+        assert_eq!(cfg.previous_destination_roots.len(), 1);
+        assert_eq!(canonical_root_key(&cfg.previous_destination_roots[0]), canonical_root_key(&lib1));
+
+        let resolved1 = cfg.set_destination_root_with_drive_check(&lib1, |_| true).unwrap();
+        assert_eq!(canonical_root_key(&cfg.destination_root), canonical_root_key(&resolved1));
+        assert_eq!(cfg.previous_destination_roots.len(), 1);
+        assert_eq!(canonical_root_key(&cfg.previous_destination_roots[0]), canonical_root_key(&resolved2));
+        assert_eq!(cfg.known_destination_roots().len(), 2);
     }
 }

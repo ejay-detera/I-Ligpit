@@ -90,6 +90,7 @@ export interface AppConfig {
   shortcut_enabled: boolean;
   sidebar_collapsed?: boolean;
   rail_collapsed?: boolean;
+  previous_destination_roots?: string[];
 }
 
 export interface ScanProgress {

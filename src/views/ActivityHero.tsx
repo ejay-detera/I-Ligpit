@@ -15,9 +15,11 @@ interface ActivityHeroProps {
   defaultDownloadDir: string | null;
   activeScanSource: string;
   isDefaultWatchedOnly: boolean;
+  destRoot: string;
   onSelectScanSource: (val: string) => void;
   onAddWatchedFolder: () => void;
   onResetWatchedDirs: () => void;
+  onChangeDestinationRoot: () => void;
   onScanNow: () => void;
   onResumeSorting: () => void;
   onEnableAutoMove: () => void;
@@ -33,9 +35,11 @@ export function ActivityHero({
   defaultDownloadDir,
   activeScanSource,
   isDefaultWatchedOnly,
+  destRoot,
   onSelectScanSource,
   onAddWatchedFolder,
   onResetWatchedDirs,
+  onChangeDestinationRoot,
   onScanNow,
   onResumeSorting,
   onEnableAutoMove,
@@ -159,6 +163,23 @@ export function ActivityHero({
               </>
             )}
           </div>
+        )}
+        {snapshot && destRoot && (state.kind === "dry-run" || state.kind === "watching" || state.kind === "paused") && (
+          <p className="hero-dest">
+            <span>
+              Sorting into:{" "}
+              <strong title={destRoot}>{baseName(destRoot) || destRoot}</strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              className="link link-btn hero-dest-change"
+              disabled={busyId === "change-dest" || Boolean(scanProgress?.active)}
+              onClick={onChangeDestinationRoot}
+            >
+              Change
+            </button>
+          </p>
         )}
       </div>
       <BrandMark className="hero-iggy" />

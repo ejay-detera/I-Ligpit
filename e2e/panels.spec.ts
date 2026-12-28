@@ -15,6 +15,8 @@ test.describe("Collapsible panels and Iggy fit", () => {
     let page = app.mainPage;
     await page.setViewportSize({ width: 1160, height: 640 });
     await page.waitForTimeout(200);
+    await expect(page.locator(".hero-dest")).toContainText(/Sorting into:\s*library/i);
+    await expect(page.locator(".hero-dest").getByRole("button", { name: "Change" })).toBeVisible();
 
     const railBox = await page.locator(".rail").boundingBox();
     const iggyBox = await page.locator(".rail-iggy-wrap").boundingBox();
