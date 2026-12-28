@@ -1553,6 +1553,19 @@ input[type="checkbox"]:disabled {
   gap: 10px;
 }
 
+.bulk-select-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: 0.85rem;
+}
+
 .dup-card {
   display: flex;
   flex-shrink: 0;
@@ -1568,6 +1581,10 @@ input[type="checkbox"]:disabled {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.dup-check {
+  flex: none;
 }
 
 .dup-boxes {

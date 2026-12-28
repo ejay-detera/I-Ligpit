@@ -9,6 +9,7 @@ import {
   ScanProgress,
   SubjectFolderInfo,
 } from "../types";
+import { ToastAction } from "../components/toasts";
 import { buildActivityRows, pickFolders } from "./activityData";
 import { ActivityHero } from "./ActivityHero";
 import { fuzzyMatches } from "./search";
@@ -81,7 +82,7 @@ interface ActivityViewProps {
   setBusyId: (id: string | null) => void;
   setSnapshot: (snap: AppSnapshot) => void;
   setBannerError: (msg: string | null) => void;
-  setInfoNotice: (msg: string | null) => void;
+  setInfoNotice: (msg: string | null, action?: ToastAction) => void;
   onSelectScanSource: (val: string) => void;
   onAddWatchedFolder: () => void;
   onResetWatchedDirs: () => void;
@@ -95,6 +96,7 @@ interface ActivityViewProps {
   onRunCommand: (id: string, fn: () => Promise<AppSnapshot>) => Promise<void>;
   onOpenCreateFolderModal: (next: CreateFolderModalState) => void;
   onSaveRuleFromSelection: (draft: RuleDraft) => void;
+  onUndoBatch: (entryIds: string[]) => Promise<void>;
   onScrollTop: () => void;
 }
 
@@ -128,6 +130,7 @@ export function ActivityView({
   onRunCommand,
   onOpenCreateFolderModal,
   onSaveRuleFromSelection,
+  onUndoBatch,
   onScrollTop,
 }: ActivityViewProps) {
   const [activitySearch, setActivitySearch] = useState("");
@@ -261,7 +264,12 @@ export function ActivityView({
       });
       setSnapshot(res.snapshot);
       if (res.moved > 0) {
-        setInfoNotice(`Moved ${res.moved} file${res.moved === 1 ? "" : "s"} to ${targetFolder}/`);
+        setInfoNotice(
+          `Moved ${res.moved} file${res.moved === 1 ? "" : "s"} to ${targetFolder}/`,
+          res.moved_ids.length > 0
+            ? { label: "Undo", onClick: () => void onUndoBatch(res.moved_ids) }
+            : undefined,
+        );
       }
       if (res.errors.length > 0) {
         const msg =

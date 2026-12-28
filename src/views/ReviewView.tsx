@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { IconCheck, IconFolder, IconMinus, IconPlus, IconSearch } from "../components/Icons";
+import { ToastAction } from "../components/toasts";
 import { fuzzyMatches } from "./search";
 import {
   AppSnapshot,
@@ -141,10 +142,11 @@ interface ReviewViewProps {
   setBusyId: (id: string | null) => void;
   setSnapshot: (snap: AppSnapshot) => void;
   setBannerError: (msg: string | null) => void;
-  setInfoNotice: (msg: string | null) => void;
+  setInfoNotice: (msg: string | null, action?: ToastAction) => void;
   onReveal: (path: string) => Promise<void>;
   onRunCommand: (id: string, fn: () => Promise<AppSnapshot>) => Promise<void>;
   onOpenCreateFolderModal: (next: CreateFolderModalState) => void;
+  onUndoBatch: (entryIds: string[]) => Promise<void>;
   onScrollTop: () => void;
 }
 
@@ -161,6 +163,7 @@ export function ReviewView({
   onReveal,
   onRunCommand,
   onOpenCreateFolderModal,
+  onUndoBatch,
   onScrollTop,
 }: ReviewViewProps) {
   const [reviewPage, setReviewPage] = useState(1);
@@ -170,8 +173,12 @@ export function ReviewView({
   const [groupExpanded, setGroupExpanded] = useState<Record<string, boolean>>({});
   const [groupError, setGroupError] = useState<Record<string, string>>({});
   const [rememberByGroup, setRememberByGroup] = useState<Record<string, boolean>>({});
+  const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
+  const [bulkTarget, setBulkTarget] = useState("");
+  const [bulkError, setBulkError] = useState<string | null>(null);
 
   const listRef = useRef<HTMLDivElement | null>(null);
+  const bulkInputRef = useRef<HTMLInputElement | null>(null);
   const groupInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const filteredReviewEntries = useMemo(
@@ -191,6 +198,69 @@ export function ReviewView({
     [filteredReviewEntries],
   );
   const reviewGroupSlice = paginate(reviewGroups, reviewPage, REVIEW_GROUP_PAGE_SIZE);
+  const selectedFilteredEntries = useMemo(
+    () => filteredReviewEntries.filter((entry) => groupSelected[entry.id]),
+    [filteredReviewEntries, groupSelected],
+  );
+  const allFilteredSelected =
+    filteredReviewEntries.length > 0 &&
+    selectedFilteredEntries.length === filteredReviewEntries.length;
+  const partiallyFilteredSelected =
+    selectedFilteredEntries.length > 0 && !allFilteredSelected;
+
+  function toggleSelectAllFiltered(checked: boolean) {
+    setGroupSelected((prev) => {
+      const next = { ...prev };
+      for (const entry of filteredReviewEntries) {
+        if (checked) next[entry.id] = true;
+        else delete next[entry.id];
+      }
+      return next;
+    });
+    if (!checked) {
+      setBulkMoveOpen(false);
+      setBulkTarget("");
+      setBulkError(null);
+    }
+  }
+
+  async function handleBulkMoveAll() {
+    if (selectedFilteredEntries.length === 0) {
+      setBulkError("Select at least one file first.");
+      return;
+    }
+    const rawTarget = bulkTarget.trim();
+    if (!rawTarget) {
+      const msg = "Type or pick a destination folder first.";
+      setBulkError(msg);
+      setBannerError(msg);
+      bulkInputRef.current?.focus();
+      return;
+    }
+    const existing = subjectFolders.find(
+      (folder) => folder.toLowerCase() === rawTarget.toLowerCase(),
+    );
+    if (!existing) {
+      onOpenCreateFolderModal({
+        mode: "review",
+        targetName: rawTarget,
+        entries: selectedFilteredEntries,
+        learnKeyword: null,
+        saveRule: false,
+        sourceKey: "__all__",
+        onSuccess: () => {
+          clearGroupMoved("__all__", selectedFilteredEntries);
+          setBulkMoveOpen(false);
+          setBulkTarget("");
+          setBulkError(null);
+        },
+      });
+      return;
+    }
+    await executeGroupMove("__all__", selectedFilteredEntries, existing, null);
+    setBulkMoveOpen(false);
+    setBulkTarget("");
+  }
 
   function goToPage(next: number) {
     setReviewPage(next);
@@ -240,6 +310,9 @@ export function ReviewView({
         clearGroupMoved(groupKey, targets);
         setInfoNotice(
           `Moved ${res.moved} file${res.moved === 1 ? "" : "s"} to ${targetFolder}/${learnKw ? ` and learned "${learnKw}"` : ""}`,
+          res.moved_ids.length > 0
+            ? { label: "Undo", onClick: () => void onUndoBatch(res.moved_ids) }
+            : undefined,
         );
       }
       if (res.errors.length > 0) {
@@ -329,6 +402,23 @@ export function ReviewView({
         </div>
       ) : (
         <>
+          <div className="bulk-select-bar">
+            <label className="review-group-select-all">
+              <input
+                type="checkbox"
+                checked={allFilteredSelected}
+                ref={(el) => {
+                  if (el) el.indeterminate = partiallyFilteredSelected;
+                }}
+                aria-label={`Select all ${filteredReviewEntries.length} files needing review`}
+                onChange={(e) => toggleSelectAllFiltered(e.target.checked)}
+              />
+              <span>
+                Select all ({filteredReviewEntries.length} file
+                {filteredReviewEntries.length === 1 ? "" : "s"})
+              </span>
+            </label>
+          </div>
           <div ref={listRef} className="group-list">
             {reviewGroupSlice.items.map((group) => {
               const expanded = Boolean(groupExpanded[group.key]);
@@ -577,6 +667,78 @@ export function ReviewView({
             unit="groups"
             onPageChange={goToPage}
           />
+
+          {selectedFilteredEntries.length > 0 && (
+            <div className="bulk-bar" role="region" aria-label="Bulk selection actions">
+              <div className="bulk-bar-left">
+                <span>
+                  {selectedFilteredEntries.length} file
+                  {selectedFilteredEntries.length === 1 ? "" : "s"} selected
+                </span>
+                <button
+                  type="button"
+                  className="bulk-clear-btn"
+                  onClick={() => toggleSelectAllFiltered(false)}
+                >
+                  Clear
+                </button>
+              </div>
+              <div className="bulk-bar-actions">
+                {bulkMoveOpen && (
+                  <form
+                    className="review-inline-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleBulkMoveAll();
+                    }}
+                  >
+                    <input
+                      ref={bulkInputRef}
+                      list="subject-folders-list"
+                      className={`bulk-input ${bulkError && !bulkTarget.trim() ? "bulk-select-error" : ""}`}
+                      placeholder="Folder name..."
+                      aria-label="Destination folder for selected files"
+                      aria-invalid={Boolean(bulkError && !bulkTarget.trim())}
+                      value={bulkTarget}
+                      onChange={(e) => {
+                        setBulkTarget(e.target.value);
+                        setBulkError(null);
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      className="bulk-btn"
+                      disabled={busyId === "group-__all__"}
+                    >
+                      {busyId === "group-__all__" ? "Moving..." : "Confirm move"}
+                    </button>
+                  </form>
+                )}
+                <button
+                  type="button"
+                  className="bulk-btn"
+                  onClick={() => {
+                    setBulkError(null);
+                    setBulkMoveOpen((open) => {
+                      const next = !open;
+                      if (next) {
+                        setBulkTarget("");
+                        requestAnimationFrame(() => bulkInputRef.current?.focus());
+                      }
+                      return next;
+                    });
+                  }}
+                >
+                  {bulkMoveOpen ? "Cancel move" : "Move to..."}
+                </button>
+              </div>
+              {bulkError && (
+                <p className="bulk-error" role="alert">
+                  {bulkError}
+                </p>
+              )}
+            </div>
+          )}
         </>
       )}
     </section>
