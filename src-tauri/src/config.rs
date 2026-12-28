@@ -118,6 +118,10 @@ pub struct AppConfig {
     pub shortcut_enabled: bool,
     #[serde(default)]
     pub auto_watch_screenshots: bool,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub rail_collapsed: bool,
 }
 
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
@@ -235,6 +239,8 @@ impl AppConfig {
             tutorial_completed: false,
             shortcut_enabled: true,
             auto_watch_screenshots: false,
+            sidebar_collapsed: false,
+            rail_collapsed: false,
         }
     }
 
@@ -754,6 +760,22 @@ pub fn mark_tutorial_completed(config: &mut AppConfig, path: &Path) -> AppResult
     write_json_atomic(path, config).inspect_err(|_| config.tutorial_completed = previous)
 }
 
+pub fn save_panel_layout(
+    config: &mut AppConfig,
+    path: &Path,
+    sidebar_collapsed: bool,
+    rail_collapsed: bool,
+) -> AppResult<()> {
+    let prev_sidebar = config.sidebar_collapsed;
+    let prev_rail = config.rail_collapsed;
+    config.sidebar_collapsed = sidebar_collapsed;
+    config.rail_collapsed = rail_collapsed;
+    write_json_atomic(path, config).inspect_err(|_| {
+        config.sidebar_collapsed = prev_sidebar;
+        config.rail_collapsed = prev_rail;
+    })
+}
+
 pub fn read_json_or_default<T: DeserializeOwned>(path: &Path, default: impl FnOnce() -> T) -> AppResult<T> {
     if !path.exists() {
         return Ok(default());
@@ -1201,5 +1223,25 @@ mod tests {
         value.as_object_mut().unwrap().remove("tutorial_completed");
         let loaded: AppConfig = serde_json::from_value(value).unwrap();
         assert!(!loaded.tutorial_completed);
+    }
+
+    #[test]
+    fn panel_layout_persists_and_rolls_back_on_error() {
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("config.json");
+        let mut cfg = AppConfig::with_defaults(vec![tmp.path().join("Downloads")], tmp.path().join("Lib"));
+        save_panel_layout(&mut cfg, &file, true, true).unwrap();
+        let loaded = read_json_or_default(&file, || {
+            AppConfig::with_defaults(vec![tmp.path().join("Downloads")], tmp.path().join("Lib"))
+        })
+        .unwrap();
+        assert!(loaded.sidebar_collapsed);
+        assert!(loaded.rail_collapsed);
+
+        let blocker = tmp.path().join("blocker");
+        fs::write(&blocker, b"x").unwrap();
+        assert!(save_panel_layout(&mut cfg, &blocker.join("config.json"), false, false).is_err());
+        assert!(cfg.sidebar_collapsed);
+        assert!(cfg.rail_collapsed);
     }
 }
